@@ -348,7 +348,7 @@ class MembershipContractTest < Minitest::Test
     controller = Class.new do
       def session; OpenStruct.new(id: nil); end
 
-      def authentication_check_prerequesits(user, auth_type)
+      def authentication_check_prerequesits(_user, _auth_type)
         raise 'native authentication must not be reached'
       end
       prepend Wasalx::MembershipAccess::Authentication
@@ -357,8 +357,8 @@ class MembershipContractTest < Minitest::Test
     channel = Class.new do
       attr_accessor :current_user, :connection
 
-      def transmit(data, **options); raise 'private data must not be transmitted'; end
-      def execute(data); raise 'stale session must not execute'; end
+      def transmit(_data, **_options); raise 'private data must not be transmitted'; end
+      def execute(_data); raise 'stale session must not execute'; end
       prepend Wasalx::MembershipAccess::CableChannel
     end.new
     closed = []
