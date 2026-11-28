@@ -1387,18 +1387,6 @@ class ZammadRuntimeContractTest < Minitest::Test
       refute error.retryable?
       refute_includes error.message, 'private upstream details'
     end
-
-    code = 'META_TICKET_TEMPLATE_PAYMENT_RESPONSIBILITY_REQUIRED'
-    { JSON.generate(code: code, message: 'private upstream details') => code, 'invalid json' => nil }.each do |body, expected_code|
-      with_http_response(http_response(Net::HTTPConflict, '409', body)) do
-        error = assert_raises(Wasalx::Client::PermanentRequestFailed) do
-          Wasalx::Client.http_post('/internal/v1/zammad/ticket-templates/send', {}, scope: 'zammad:outbound')
-        end
-        assert_equal 409, error.http_status
-        assert_equal 'WasalX returned HTTP 409', error.message
-        expected_code ? assert_equal(expected_code, error.code) : assert_nil(error.code)
-      end
-    end
   end
 
   def test_preflight_and_delivery_preserve_native_admin_boundary

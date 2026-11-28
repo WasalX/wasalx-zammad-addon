@@ -44,30 +44,47 @@ module Wasalx
 
     def self.download(url, maximum_bytes, expected_content_type:, expected_sha256:)
       uri = URI.parse(url)
-      raise PermanentRequestFailed, 'WasalX media URL is invalid' if !%w[http https].include?(uri.scheme) || uri.user || uri.password || uri.fragment
-      raise PermanentRequestFailed, 'WasalX media size is invalid' if !maximum_bytes.is_a?(Integer) || maximum_bytes < 1 || maximum_bytes > 50_000_000
+      if !%w[http https].include?(uri.scheme) || uri.user || uri.password || uri.fragment
+        raise PermanentRequestFailed, 'WasalX media URL is invalid'
+      end
+
+      if !maximum_bytes.is_a?(Integer) || maximum_bytes < 1 || maximum_bytes > 50_000_000
+        raise PermanentRequestFailed, 'WasalX media size is invalid'
+      end
+
       raise PermanentRequestFailed, 'WasalX media digest is invalid' if !expected_sha256.to_s.match?(/\A[a-f0-9]{64}\z/)
       raise PermanentRequestFailed, 'WasalX media type is invalid' if expected_content_type.to_s.empty?
-      request = Net::HTTP::Get.new(uri); request['Accept'] = 'application/octet-stream'; request['Accept-Encoding'] = 'identity'
-      http = Net::HTTP.new(uri.host, uri.port); http.use_ssl = uri.scheme == 'https'; http.verify_mode = OpenSSL::SSL::VERIFY_PEER if http.use_ssl?
-      http.open_timeout = 5; http.read_timeout = 30
+
+      request = Net::HTTP::Get.new(uri)
+      request['Accept'] = 'application/octet-stream'
+      request['Accept-Encoding'] = 'identity'
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.use_ssl = uri.scheme == 'https'
+      http.verify_mode = OpenSSL::SSL::VERIFY_PEER if http.use_ssl?
+      http.open_timeout = 5
+      http.read_timeout = 30
       data = ''.b
       digest = Digest::SHA256.new
       http.start do |connection|
         connection.request(request) do |response|
           raise PermanentRequestFailed, 'WasalX media redirect was rejected' if response.is_a?(Net::HTTPRedirection)
+
           if !response.is_a?(Net::HTTPSuccess)
             error = retryable_status?(response.code.to_i) ? TemporaryRequestFailed : PermanentRequestFailed
             raise error.new("WasalX media returned HTTP #{response.code}", http_status: response.code.to_i)
           end
           raw_length = response['Content-Length']
           raise PermanentRequestFailed, 'WasalX media size changed' unless raw_length&.match?(/\A[1-9][0-9]*\z/)
+
           length = Integer(raw_length, 10)
           raise PermanentRequestFailed, 'WasalX media size changed' if length != maximum_bytes
+
           content_type = response['Content-Type'].to_s.split(';', 2).first
           raise PermanentRequestFailed, 'WasalX media type changed' if content_type != expected_content_type
+
           response.read_body do |chunk|
             raise PermanentRequestFailed, 'WasalX media size changed' if data.bytesize + chunk.bytesize > maximum_bytes
+
             data << chunk
             digest.update(chunk)
           end
@@ -75,9 +92,9 @@ module Wasalx
       end
       raise PermanentRequestFailed, 'WasalX media size changed' if data.bytesize != maximum_bytes
       raise PermanentRequestFailed, 'WasalX media digest changed' if digest.hexdigest != expected_sha256
+
       { data: data, content_type: expected_content_type }
-    rescue URI::InvalidURIError, Net::OpenTimeout, Net::ReadTimeout, Timeout::Error, SocketError, EOFError,
-           SystemCallError, OpenSSL::SSL::SSLError => e
+    rescue URI::InvalidURIError, Timeout::Error, SocketError, EOFError, SystemCallError, OpenSSL::SSL::SSLError => e
       raise TemporaryRequestFailed, "WasalX media request failed (#{e.class.name})"
     end
 
@@ -93,7 +110,8 @@ module Wasalx
       end
       group_header = actor ? actor_group_header(actor) : nil
       request['X-Wasalx-Zammad-Groups'] = group_header if group_header
-      request['Authorization'] = "Bearer #{service_token(scope, actor, request.method, uri.request_uri, body, group_header)}"
+      token = service_token(scope, actor, request.method, uri.request_uri, body, group_header)
+      request['Authorization'] = "Bearer #{token}"
       request['X-Request-ID'] = SecureRandom.uuid
       request['User-Agent'] = 'WasalX-Zammad/0.5'
       http = Net::HTTP.new(uri.host, uri.port)
@@ -112,13 +130,12 @@ module Wasalx
       end
 
       parsed = JSON.parse(response.body)
-      raise TemporaryRequestFailed, 'WasalX returned an invalid JSON value' if !parsed.is_a?(Hash) && !parsed.is_a?(Array)
+      raise TemporaryRequestFailed, 'WasalX returned an invalid JSON value' unless parsed.is_a?(Hash) || parsed.is_a?(Array)
 
       parsed
     rescue JSON::ParserError
       raise TemporaryRequestFailed, 'WasalX returned an invalid JSON response'
-    rescue Net::OpenTimeout, Net::ReadTimeout, Timeout::Error, SocketError, EOFError,
-           SystemCallError, OpenSSL::SSL::SSLError => e
+    rescue Timeout::Error, SocketError, EOFError, SystemCallError, OpenSSL::SSL::SSLError => e
       raise TemporaryRequestFailed, "WasalX request failed (#{e.class.name})"
     end
 
@@ -151,6 +168,7 @@ module Wasalx
 
       json = JSON.generate(group_ids)
       raise ArgumentError, 'Invalid Zammad agent groups' if json.bytesize > 128_000
+
       value = Base64.urlsafe_encode64(Zlib::Deflate.deflate(json, Zlib::BEST_SPEED), padding: false)
       raise ArgumentError, 'Invalid Zammad agent groups' if value.bytesize > 7_000
 
@@ -171,7 +189,10 @@ module Wasalx
       membership = WasalxMembership.find_by(user_id: user_id)
       if membership
         Wasalx::MembershipAccess.check!(User.find_by(id: user_id))
-        raise Exceptions::NotAuthorized, 'Workspace access is not available' if claims[:zammad_group_admin] && !%w[tenant_owner tenant_admin].include?(membership.portal_role)
+        if claims[:zammad_group_admin] && !%w[tenant_owner tenant_admin].include?(membership.portal_role)
+          raise Exceptions::NotAuthorized, 'Workspace access is not available'
+        end
+
         claims[:zammad_membership_revision] = membership.revision
       end
       claims
@@ -184,6 +205,7 @@ module Wasalx
     def self.retryable_status?(status)
       [408, 425, 429].include?(status) || status >= 500
     end
-    private_class_method :request_json, :conflict_code, :service_token, :actor_group_header, :actor_claims, :base64url, :retryable_status?
+    private_class_method :request_json, :conflict_code, :service_token, :actor_group_header,
+                         :actor_claims, :base64url, :retryable_status?
   end
 end
