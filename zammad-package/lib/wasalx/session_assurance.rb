@@ -33,18 +33,22 @@ module Wasalx
 
     def self.policy(value)
       return unless value.is_a?(Hash) && [true, false].include?(value['mfa_required']) &&
-                    value['session_timeout_minutes'].is_a?(Integer) && (15..1440).cover?(value['session_timeout_minutes']) &&
+                    value['session_timeout_minutes'].is_a?(Integer) &&
+                    (15..1440).cover?(value['session_timeout_minutes']) &&
                     value['policy_version'].is_a?(Integer) && (1..MAX_INTEGER).cover?(value['policy_version']) &&
                     subject?(value['subject']) && values?(value['mfa_amr_values']) && values?(value['mfa_acr_values'])
+
       value
     end
 
     def self.configuration
       settings = Setting.get('auth_openid_connect_credentials')
       return unless settings.is_a?(Hash)
+
       issuer = value(settings, 'issuer')
       client = value(settings, 'identifier')
       return unless text?(issuer, 2048) && text?(client)
+
       [issuer.delete_suffix('/'), client]
     end
 
@@ -54,8 +58,10 @@ module Wasalx
 
     def self.stored_session(reference, user)
       return unless text?(reference, 512)
+
       stored = ActiveRecord::SessionStore::Session.find_by(session_id: reference)
       return unless stored && value(stored.data, 'user_id').to_s == user.id.to_s
+
       stored
     end
 
@@ -66,9 +72,13 @@ module Wasalx
 
     def self.authoritative_mfa?(proof, policy)
       methods = proof['amr'] || []
-      return false unless methods.is_a?(Array) && methods.length <= 32 && methods.all? { |entry| entry.is_a?(String) && entry.length <= 128 }
+      return false unless methods.is_a?(Array) && methods.length <= 32 && methods.all? { |entry|
+        entry.is_a?(String) && entry.length <= 128
+      }
+
       normalized = methods.map { |entry| entry.strip.downcase }
       return true if policy.fetch('mfa_amr_values').any? { |entry| normalized.include?(entry) }
+
       context = proof['acr']
       context.is_a?(String) && context.length <= 128 && policy.fetch('mfa_acr_values').include?(context.strip)
     end
@@ -88,17 +98,21 @@ module Wasalx
       # Human API/basic credentials cannot supply the required verified SSO session.
       return !current['mfa_required'] unless auth_type == 'session'
       return false unless reference
+
       stored = stored_session(reference, user)
       return false unless stored
+
       data = session || stored.data
       return false unless value(data, 'user_id').to_s == user.id.to_s
+
       proof = value(data, PROOF)
       if proof
         return false unless proof.is_a?(Hash)
         return false unless proof['native_user_id'] == user.id.to_s && proof['rails_session_id'] == reference
+
         return proof_valid?(proof, value(data, 'oidc_id_token'), membership.subject, current) &&
-          (current['mfa_required'] || recent?(proof['native_authenticated_at'], current)) &&
-          Wasalx::SessionRefresh.allowed?(reference, proof)
+               (current['mfa_required'] || recent?(proof['native_authenticated_at'], current)) &&
+               Wasalx::SessionRefresh.allowed?(reference, proof)
       end
       # Non-required roles retain native password/SSO authentication. The native
       # server's creation time is conservative and is not asserted as OIDC MFA.
@@ -106,24 +120,29 @@ module Wasalx
       # A legacy OIDC session has no renewable grant until normal SSO enrollment;
       # it must not fall through to the native-password compatibility path.
       return false if value(data, 'oidc_id_token') && native.nil?
+
       if native
-        return false unless native.is_a?(Hash) && native['native_user_id'] == user.id.to_s && native['rails_session_id'] == reference
+        return false unless native.is_a?(Hash) && native['native_user_id'] == user.id.to_s &&
+                            native['rails_session_id'] == reference
       end
       !current['mfa_required'] && recent?(native ? native['native_authenticated_at'] : stored.created_at&.to_i, current)
     end
 
     module OidcVerification
       private
+
       def verify_id_token!(id_token)
         env.delete(Wasalx::SessionAssurance::CALLBACK)
         super
         return unless id_token.is_a?(String) && !id_token.empty? && id_token.bytesize <= 32_768
+
         # Reuse the provider's verified decoder; raw_info can contain userinfo
         # claims and is therefore not an ID-token assurance source.
         claims = decode_id_token(id_token).raw_attributes
         issuer = options.issuer.to_s.delete_suffix('/')
         client = client_options.identifier
         return unless claims['iss'] == issuer && Array(claims['aud']).include?(client) && Wasalx::SessionAssurance.subject?(claims['sub'])
+
         env[Wasalx::SessionAssurance::CALLBACK] = {
           'issuer' => issuer, 'client_id' => client, 'subject' => claims['sub'],
           'auth_time' => claims['auth_time'], 'amr' => claims['amr'], 'acr' => claims['acr'],
@@ -133,9 +152,11 @@ module Wasalx
       end
 
       public
+
       def request_phase
         marker = session[Wasalx::SessionAssurance::RECOVERY]
-        if marker.is_a?(Hash) && marker['armed'] == true && marker['until'].is_a?(Integer) && marker['until'] >= Time.now.to_i
+        if marker.is_a?(Hash) && marker['armed'] == true &&
+           marker['until'].is_a?(Integer) && marker['until'] >= Time.now.to_i
           marker['armed'] = false
           # This existing realm context requests recovery only. It is never an
           # accepted proof value unless Source's active policy also accepts it.
@@ -153,20 +174,30 @@ module Wasalx
         session.delete(Wasalx::SessionAssurance::PROOF)
         session.delete(Wasalx::SessionAssurance::NATIVE_LOGIN)
         return super unless auth && auth['provider'] == 'openid_connect'
-        readiness = Wasalx::Client.post('/internal/v1/zammad/membership/identity', { subject: auth['uid'] }, scope: 'zammad:membership')
-        raise Authorization::Provider::AccountError unless readiness.is_a?(Hash) && [true, false].include?(readiness['enabled'])
+
+        readiness = Wasalx::Client.post('/internal/v1/zammad/membership/identity', { subject: auth['uid'] },
+                                        scope: 'zammad:membership')
+        raise Authorization::Provider::AccountError unless readiness.is_a?(Hash) &&
+                                                           [true, false].include?(readiness['enabled'])
         return super if readiness['enabled'] == false
+
         current = Wasalx::SessionAssurance.policy(readiness['authentication_policy'])
         native_id = readiness['native_user_id']
         authorization = Authorization.find_by(provider: 'openid_connect', uid: auth['uid'])
-        raise Authorization::Provider::AccountError unless current && authorization && native_id == authorization.user_id.to_s && current['subject'] == auth['uid']
+        raise Authorization::Provider::AccountError unless current && authorization &&
+                                                           native_id == authorization.user_id.to_s &&
+                                                           current['subject'] == auth['uid']
+
         proof = request.env[Wasalx::SessionAssurance::CALLBACK]
         token = auth.dig('credentials', 'id_token')
-        return wasalx_assurance_recovery unless Wasalx::SessionAssurance.proof_valid?(proof, token, auth['uid'], current)
+        return wasalx_assurance_recovery unless Wasalx::SessionAssurance.proof_valid?(proof, token, auth['uid'],
+                                                                                      current)
+
         refresh_token = auth.dig('credentials', 'refresh_token')
         unless Wasalx::SessionRefresh.credential?(refresh_token) && Wasalx::SessionAssurance.text?(proof['sid'], 512)
           raise Authorization::Provider::AccountError
         end
+
         old_reference = Wasalx::SessionAssurance.private_id(session)
         return_to = session[:doorkeeper_return_to]
         return_to = nil unless return_to.is_a?(String) && return_to.match?(%r{\A/oauth/authorize(?:\z|[/?#])})
@@ -176,7 +207,9 @@ module Wasalx
         @_current_user = @_user_on_behalf = nil
         session[:doorkeeper_return_to] = return_to if return_to
         reference = Wasalx::SessionAssurance.private_id(session)
-        raise Authorization::Provider::AccountError unless Wasalx::SessionAssurance.text?(reference, 512) && reference != old_reference
+        raise Authorization::Provider::AccountError unless Wasalx::SessionAssurance.text?(reference, 512) &&
+                                                           reference != old_reference
+
         result = super
         # Native callback writes the authenticated user/token before returning.
         reference = Wasalx::SessionAssurance.private_id(session)
@@ -184,11 +217,14 @@ module Wasalx
            Digest::SHA256.hexdigest(session[:oidc_id_token]) == proof['token_sha256'] &&
            Wasalx::SessionAssurance.text?(reference, 512) && reference != old_reference
           session[Wasalx::SessionAssurance::PROOF] = proof.merge('native_user_id' => native_id,
-            'rails_session_id' => reference, 'native_authenticated_at' => Time.now.to_i)
+                                                                 'rails_session_id' => reference,
+                                                                 'native_authenticated_at' => Time.now.to_i)
           session.delete(Wasalx::SessionAssurance::RECOVERY)
           raise Authorization::Provider::AccountError unless session[:oidc_sid] == proof['sid']
+
           request.env[Wasalx::SessionRefresh::PENDING] = {
-            'proof' => session[Wasalx::SessionAssurance::PROOF].dup, 'refresh_token' => refresh_token }
+            'proof' => session[Wasalx::SessionAssurance::PROOF].dup, 'refresh_token' => refresh_token
+          }
         else
           session.delete(:user_id)
           raise Authorization::Provider::AccountError
@@ -202,11 +238,13 @@ module Wasalx
       end
 
       private
+
       def initiate_session_for(user, type = 'password')
         result = super
         session.delete(Wasalx::SessionAssurance::PROOF)
         session[Wasalx::SessionAssurance::NATIVE_LOGIN] = { 'native_user_id' => user.id.to_s,
-          'rails_session_id' => Wasalx::SessionAssurance.private_id(session), 'native_authenticated_at' => Time.now.to_i }
+                                                            'rails_session_id' => Wasalx::SessionAssurance.private_id(session),
+                                                            'native_authenticated_at' => Time.now.to_i }
         result
       end
 
@@ -214,7 +252,9 @@ module Wasalx
         # No native login is granted while the required claims are absent. This
         # explicit CSRF-protected button is bounded and never auto-redirects.
         marker = session[Wasalx::SessionAssurance::RECOVERY]
-        marker = { 'until' => Time.now.to_i + 600, 'attempts' => 0 } unless marker.is_a?(Hash) && marker['until'].is_a?(Integer) && marker['until'] >= Time.now.to_i
+        unless marker.is_a?(Hash) && marker['until'].is_a?(Integer) && marker['until'] >= Time.now.to_i
+          marker = { 'until' => Time.now.to_i + 600, 'attempts' => 0 }
+        end
         marker['attempts'] += 1
         marker['armed'] = marker['attempts'] <= 2
         session[Wasalx::SessionAssurance::RECOVERY] = marker
@@ -224,7 +264,9 @@ module Wasalx
         # Native callback recreates device state from this request after session
         # rotation; never restore old device/session fields to carry it forward.
         fingerprint = request.env.dig('omniauth.params', 'fingerprint')
-        raise Exceptions::UnprocessableContent, 'Invalid browser fingerprint' unless fingerprint.nil? || fingerprint.is_a?(String)
+        raise Exceptions::UnprocessableContent,
+              'Invalid browser fingerprint' unless fingerprint.nil? || fingerprint.is_a?(String)
+
         UserDevice.fingerprint_validation(fingerprint)
         # OmniAuth2 stores only request.GET for the callback. Match the native
         # sign-in URL; a hidden POST field is discarded by that middleware.
@@ -245,13 +287,27 @@ module Wasalx
     module LegacyLogin
       def run
         previous = Thread.current[:wasalx_native_login]
-        public_id = @payload['session_id']
-        reference = public_id.is_a?(String) && public_id.bytesize <= 512 ? Rack::Session::SessionId.new(public_id).private_id : nil
-        stored = reference && ActiveRecord::SessionStore::Session.find_by(session_id: reference)
-        Thread.current[:wasalx_native_login] = stored && { reference: reference, user_id: Wasalx::SessionAssurance.value(stored.data, 'user_id') }
+        Thread.current[:wasalx_native_login] = nil
+        # Older Zammad authenticates this event using the payload session ID.
+        unless respond_to?(:session_from_cookie, true)
+          public_id = @payload&.[]('session_id')
+          reference = Rack::Session::SessionId.new(public_id).private_id if public_id.is_a?(String) &&
+                                                                            public_id.bytesize <= 512
+          stored = reference && ActiveRecord::SessionStore::Session.find_by(session_id: reference)
+          Thread.current[:wasalx_native_login] = stored && { reference: reference, user_id: Wasalx::SessionAssurance.value(stored.data, 'user_id') }
+        end
         super
       ensure
         Thread.current[:wasalx_native_login] = previous
+      end
+
+      private
+
+      # Bind only the identity accepted by Zammad's cookie and origin checks.
+      def session_user(session)
+        user = super
+        Thread.current[:wasalx_native_login] = user && { reference: session.session_id, user_id: user.id }
+        user
       end
     end
 

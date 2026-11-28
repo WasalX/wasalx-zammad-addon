@@ -22,7 +22,8 @@ Rails.application.config.to_prepare do
   # Include in the existing concerns' super chains, including on reload after
   # they were prepended. A rejected native save cannot enroll a pending grant.
   Wasalx::SessionRefresh::Store.include(Wasalx::SessionState::Store) unless Wasalx::SessionRefresh::Store < Wasalx::SessionState::Store
-  Wasalx::SessionAssurance::OidcVerification.include(Wasalx::SessionState::Oidc) unless Wasalx::SessionAssurance::OidcVerification < Wasalx::SessionState::Oidc
+  oidc = Wasalx::SessionAssurance::OidcVerification
+  oidc.include(Wasalx::SessionState::Oidc) unless oidc < Wasalx::SessionState::Oidc
 
   article_concern = Ticket::Article::EnqueueCommunicateWasalxJob
   Ticket::Article.include(article_concern) if !(Ticket::Article < article_concern)
@@ -39,13 +40,20 @@ Rails.application.config.to_prepare do
     GraphqlChannel => Wasalx::MembershipAccess::CableChannel,
     Sessions::Event.singleton_class => Wasalx::MembershipAccess::LegacyEvents,
     Sessions.singleton_class => Wasalx::MembershipAccess::LegacyTransport,
-    Sessions::Event::Base => Wasalx::MembershipAccess::LegacyDirectTransport,
     WebsocketServer.singleton_class => Wasalx::MembershipAccess::LegacyDirectTransport,
     Authorization.singleton_class => Wasalx::MembershipAccess::OidcCreation,
     OmniAuth::Strategies::OidcDatabase => Wasalx::SessionAssurance::OidcVerification,
     SessionsController => Wasalx::SessionAssurance::OidcCallback,
     Sessions::Event::Login => Wasalx::SessionAssurance::LegacyLogin,
   }.each { |target, concern| target.prepend(concern) unless target < concern }
+
+  # Zammad 7.2 sends through WebsocketServer; older events also send directly.
+  event_base = Sessions::Event::Base
+  direct_transport = Wasalx::MembershipAccess::LegacyDirectTransport
+  if event_base.instance_methods(false).include?(:websocket_send) && !(event_base < direct_transport)
+    event_base.prepend(direct_transport)
+  end
+
   {
     User => Wasalx::ServiceIdentity::UserCredentials,
     Authorization => Wasalx::ServiceIdentity::HumanCredential,
