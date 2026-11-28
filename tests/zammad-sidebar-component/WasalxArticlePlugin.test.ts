@@ -166,6 +166,7 @@ describe('WasalX retained reply validation lifecycle', () => {
   const fixture = (
     withArticleType = true,
     hook: 'onOpened' | 'onSelected' = 'onOpened',
+    legacy = false,
   ) => {
     const article = createNode({ name: 'article', type: 'group' })
     const articleType = withArticleType
@@ -194,13 +195,10 @@ describe('WasalX retained reply validation lifecycle', () => {
       props: { validation: fields?.attachments?.validation },
       plugins: [validation],
     })
-    plugin
-      .addTypes?.(ticket(base))?.[0]
-      ?.[hook]?.(
-        ticket(base),
-        { body: {} } as never,
-        { getNodeByName: (name: string) => article.at(name) } as never,
-      )
+    const form = { getNodeByName: (name: string) => article.at(name) }
+    const onCompose = plugin.addTypes?.(ticket(base))?.[0]?.[hook]
+    if (legacy) onCompose?.(ticket(base), { body: {} }, form)
+    else onCompose?.(ticket(base), form)
     // Same blocking counter used by the native FormKit Vue binding; a core
     // node without this counter would report zero even with failed validation.
     void body.ledger.count('blocking', (message) => message.blocking)
@@ -252,10 +250,19 @@ describe('WasalX retained reply validation lifecycle', () => {
     }
   })
 
-  test.each(['onOpened', 'onSelected'] as const)(
-    'keeps Note saves ready after WhatsApp via %s',
-    async (hook) => {
-      const { article, articleType, body, attachments } = fixture(true, hook)
+  test.each([
+    ['onOpened', false],
+    ['onSelected', false],
+    ['onOpened', true],
+    ['onSelected', true],
+  ] as const)(
+    'keeps Note saves ready after WhatsApp via %s (legacy form: %s)',
+    async (hook, legacy) => {
+      const { article, articleType, body, attachments } = fixture(
+        true,
+        hook,
+        legacy,
+      )
       const internal = createNode({
         name: 'internal',
         value: false,

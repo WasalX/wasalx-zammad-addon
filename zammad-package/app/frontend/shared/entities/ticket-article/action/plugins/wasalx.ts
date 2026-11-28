@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 WasalX
 
-import type { TicketArticle, TicketById } from '#shared/entities/ticket/types.ts'
+import type { FieldEditorContext } from '#shared/components/Form/fields/FieldEditor/types.ts'
+import type { FormRef } from '#shared/components/Form/types.ts'
+import type {
+  TicketArticle,
+  TicketById,
+} from '#shared/entities/ticket/types.ts'
 import { EnumTicketArticleSenderName } from '#shared/graphql/types.ts'
 import { getAcceptableFileTypesString } from '#shared/utils/files.ts'
 
 import { observeWasalxValidationRemoval } from '../../../../form/validation/rules/wasalx-require-one.ts'
 
-import { attachWasalxReplyPreview, detachWasalxReplyPreview } from '../wasalxReplyPreview.ts'
+import {
+  attachWasalxReplyPreview,
+  detachWasalxReplyPreview,
+} from '../wasalxReplyPreview.ts'
 
 import type {
   TicketArticleAction,
@@ -22,7 +30,11 @@ const ARTICLE_TYPE = 'wasalx group message'
 // useful validation error before an unsupported file becomes a terminal
 // delivery failure.
 const allowedFiles = [
-  { label: __('Image file'), types: ['image/jpeg', 'image/png'], size: 5 * 1024 * 1024 },
+  {
+    label: __('Image file'),
+    types: ['image/jpeg', 'image/png'],
+    size: 5 * 1024 * 1024,
+  },
   {
     label: __('Audio file'),
     types: ['audio/mp4', 'audio/mpeg', 'audio/ogg'],
@@ -49,12 +61,21 @@ const ticketAttributes = (ticket: TicketById) => {
 
 const canUseWasalxComposer = (ticket: TicketById) => {
   const attributes = ticketAttributes(ticket)
-  if (!attributes.get('wasalx_connection_id') || !attributes.get('wasalx_group_id')) return false
+  if (
+    !attributes.get('wasalx_connection_id') ||
+    !attributes.get('wasalx_group_id')
+  )
+    return false
 
   const marker = attributes.get('wasalx_bot_conversation')
   const state = attributes.get('wasalx_bot_state')
-  const direct = marker === true || String(marker).toLowerCase() === 'true' || Boolean(state)
-  return !direct || state === 'HUMAN' || (state === 'BOT' && attributes.get('wasalx_bot_keep_open') === 'true')
+  const direct =
+    marker === true || String(marker).toLowerCase() === 'true' || Boolean(state)
+  return (
+    !direct ||
+    state === 'HUMAN' ||
+    (state === 'BOT' && attributes.get('wasalx_bot_keep_open') === 'true')
+  )
 }
 
 const replyIdentity = (article: TicketArticle): string | undefined => {
@@ -63,10 +84,29 @@ const replyIdentity = (article: TicketArticle): string | undefined => {
   return /^[1-9][0-9]{0,15}$/.test(id) ? `wasalx-article:${id}` : undefined
 }
 
-const prepareWasalxComposer: NonNullable<TicketArticleType['onOpened']> = (ticket, { body }, form) => {
+// Zammad 7.2 passes FormRef; older versions pass the editor context separately.
+type ComposerTarget = FormRef | { body: FieldEditorContext } | undefined
+
+const isComposerForm = (target: ComposerTarget): target is FormRef =>
+  Boolean(target && 'getNodeByName' in target)
+
+const replyEditor = (target: ComposerTarget) => {
+  const context = isComposerForm(target)
+    ? (target.getNodeByName('body')?.context as FieldEditorContext | undefined)
+    : target?.body
+  return typeof context?.getEditorValue === 'function' ? context : undefined
+}
+
+const prepareWasalxComposer = (
+  ticket: TicketById,
+  target: ComposerTarget,
+  legacyForm?: FormRef,
+) => {
+  const form = isComposerForm(target) ? target : legacyForm
   observeWasalxValidationRemoval(form?.getNodeByName('body'))
   observeWasalxValidationRemoval(form?.getNodeByName('attachments'))
-  attachWasalxReplyPreview(ticket, body, form)
+  const editor = replyEditor(target)
+  if (editor) attachWasalxReplyPreview(ticket, editor, form)
 }
 
 const actionPlugin: TicketArticleActionPlugin = {
@@ -76,8 +116,11 @@ const actionPlugin: TicketArticleActionPlugin = {
     if (!canUseWasalxComposer(ticket)) return []
     if (article.type?.name !== ARTICLE_TYPE) return []
     if (article.internal !== false || !replyIdentity(article)) return []
-    if (article.sender?.name !== EnumTicketArticleSenderName.Customer &&
-      article.sender?.name !== EnumTicketArticleSenderName.Agent) return []
+    if (
+      article.sender?.name !== EnumTicketArticleSenderName.Customer &&
+      article.sender?.name !== EnumTicketArticleSenderName.Agent
+    )
+      return []
 
     const action: TicketArticleAction = {
       apps: ['mobile', 'desktop'],
@@ -123,7 +166,10 @@ const actionPlugin: TicketArticleActionPlugin = {
       contentType: 'text/plain',
       onOpened: prepareWasalxComposer,
       onSelected: prepareWasalxComposer,
-      onDeselected: (_currentTicket, { body }) => detachWasalxReplyPreview(body),
+      onDeselected: (_ticket, target: ComposerTarget) => {
+        const editor = replyEditor(target)
+        if (editor) detachWasalxReplyPreview(editor)
+      },
       editorMeta: {
         footer: {
           maxlength: 4096,
