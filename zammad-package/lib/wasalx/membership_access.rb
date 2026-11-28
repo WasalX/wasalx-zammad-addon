@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 module Wasalx
-# Copyright (c) 2026 WasalX
+  # Copyright (c) 2026 WasalX
   module MembershipAccess
-    def self.allowed?(user, bound_revision: false, interactive: false, reference: nil, session: nil, auth_type: 'session')
+    def self.allowed?(user, bound_revision: false, interactive: false, reference: nil, session: nil,
+                      auth_type: 'session')
       return !interactive if !user
       return false if ServiceIdentity.automation?(user)
+
       row = WasalxMembership.find_by(user_id: user.id)
       return bound_revision == false || bound_revision.nil? if !row # Legacy/service accounts.
       return false if bound_revision != false && bound_revision != row.revision
@@ -12,11 +14,14 @@ module Wasalx
       return false unless MembershipProjection.native_access_matches?(user, row.portal_role, row.member_state)
 
       result = Client.post('/internal/v1/zammad/membership/check',
-        { user_id: row.portal_user_id, native_user_id: user.id.to_s, revision: row.revision }, scope: 'zammad:membership')
+                           { user_id: row.portal_user_id, native_user_id: user.id.to_s, revision: row.revision },
+                           scope: 'zammad:membership')
       return false unless result.is_a?(Hash) && result['allowed'] == true
+
       policy = SessionAssurance.policy(result['authentication_policy'])
       return false unless policy && policy['subject'] == row.subject
       return true unless interactive
+
       SessionAssurance.allowed?(user, row, result, reference: reference, session: session, auth_type: auth_type)
     rescue Client::RequestFailed
       false
@@ -38,8 +43,10 @@ module Wasalx
       stored_id = stored_session && stored_session['id']
       admitted_id = session && session['id']
       return false if admitted_id && stored_id != admitted_id
+
       reference = stored_session && stored_session[SessionAssurance::REFERENCE]
       return false if session && session[SessionAssurance::REFERENCE] != reference
+
       user_id = admitted_id || stored_id
       return true unless user_id # Public protocol traffic before authentication.
 
@@ -70,11 +77,14 @@ module Wasalx
 
     module Authentication
       private
+
       def authentication_check_only
         super
       rescue Exceptions::NotAuthorized => error
         user_id = session[:user_id]
-        raise unless error.instance_variable_get(:@wasalx_membership_auth_type) == 'session' && user_id && defined?(GraphqlController) && is_a?(GraphqlController) && WasalxMembership.find_by(user_id: user_id)
+        raise unless error.instance_variable_get(:@wasalx_membership_auth_type) == 'session' && user_id &&
+                     defined?(GraphqlController) && is_a?(GraphqlController) &&
+                     WasalxMembership.find_by(user_id: user_id)
 
         # Native optional authentication permits guest bootstrap; its schema
         # still rejects every protected field after this own-session reset.
@@ -91,9 +101,11 @@ module Wasalx
         else
           # Native password login reaches this only after Auth#valid!; preserve
           # that path for roles which do not require MFA, never for required roles.
-          mode = auth_type == 'session' && is_a?(SessionsController) && action_name == 'create' ? 'native_login' : auth_type
+          native_login = auth_type == 'session' && is_a?(SessionsController) && action_name == 'create'
+          mode = native_login ? 'native_login' : auth_type
           Wasalx::MembershipAccess.check!(user, interactive: true,
-            reference: Wasalx::SessionAssurance.private_id(session), session: session, auth_type: mode)
+                                                reference: Wasalx::SessionAssurance.private_id(session),
+                                                session: session, auth_type: mode)
         end
         super
       end
@@ -109,6 +121,7 @@ module Wasalx
       end
 
       private
+
       def find_verified_user
         user = super
         @wasalx_authenticated_connection = true if user
@@ -116,8 +129,9 @@ module Wasalx
 
         @wasalx_membership_revision = user && WasalxMembership.find_by(user_id: user.id)&.revision
         @wasalx_session_reference = session_id && Rack::Session::SessionId.new(session_id).private_id
-        reject_unauthorized_connection unless Wasalx::MembershipAccess.allowed?(user, bound_revision: @wasalx_membership_revision,
-          interactive: true, reference: @wasalx_session_reference)
+        reject_unauthorized_connection unless Wasalx::MembershipAccess.allowed?(
+          user, bound_revision: @wasalx_membership_revision, interactive: true, reference: @wasalx_session_reference
+        )
         user
       end
     end
@@ -128,22 +142,33 @@ module Wasalx
       def execute(data)
         return super if current_user.nil? && connection.wasalx_public_connection?
 
-        return connection.close(reconnect: false) unless Wasalx::MembershipAccess.allowed?(current_user, bound_revision: connection.wasalx_membership_revision,
-          interactive: true, reference: connection.wasalx_session_reference)
+        return connection.close(reconnect: false) unless Wasalx::MembershipAccess.allowed?(
+          current_user, bound_revision: connection.wasalx_membership_revision,
+                        interactive: true, reference: connection.wasalx_session_reference
+        )
+
         super
       end
+
       def transmit(data, **options)
         return super if current_user.nil? && connection.wasalx_public_connection?
 
-        return connection.close(reconnect: false) unless Wasalx::MembershipAccess.allowed?(current_user, bound_revision: connection.wasalx_membership_revision,
-          interactive: true, reference: connection.wasalx_session_reference)
+        return connection.close(reconnect: false) unless Wasalx::MembershipAccess.allowed?(
+          current_user, bound_revision: connection.wasalx_membership_revision,
+                        interactive: true, reference: connection.wasalx_session_reference
+        )
+
         super
       end
     end
 
     module LegacyEvents
-      def run(params)
-        return { event: 'error', data: { state: 'no_session' } } unless Wasalx::MembershipAccess.legacy_allowed?(params[:client_id], params[:session])
+      def run(*args, **kwargs)
+        params = args.empty? ? kwargs : args.first
+        return { event: 'error', data: { state: 'no_session' } } unless Wasalx::MembershipAccess.legacy_allowed?(
+          params[:client_id], params[:session]
+        )
+
         super
       end
     end
@@ -152,10 +177,13 @@ module Wasalx
       include Wasalx::SessionAssurance::LegacySession
       def send(client_id, data)
         return false unless Wasalx::MembershipAccess.legacy_allowed?(client_id)
+
         super
       end
+
       def queue(client_id)
         return [] unless Wasalx::MembershipAccess.legacy_allowed?(client_id)
+
         super
       end
     end
@@ -178,21 +206,29 @@ module Wasalx
     module OidcCreation
       def create_from_hash(hash, user = nil)
         return super unless hash['provider'] == 'openid_connect'
+
         Authorization.transaction do
           Authorization.connection.execute('SELECT pg_advisory_xact_lock(742831650)')
-          readiness = Wasalx::Client.post('/internal/v1/zammad/membership/identity', { subject: hash['uid'] }, scope: 'zammad:membership')
-          raise Authorization::Provider::AccountError unless readiness.is_a?(Hash) && [true, false].include?(readiness['enabled'])
+          readiness = Wasalx::Client.post('/internal/v1/zammad/membership/identity', { subject: hash['uid'] },
+                                          scope: 'zammad:membership')
+          raise Authorization::Provider::AccountError unless readiness.is_a?(Hash) &&
+                                                             [true, false].include?(readiness['enabled'])
+
           if readiness['enabled'] == true
             # Accepted identities are provisioned before native first login. Do not
             # create a second Customer while adoption or synchronization is pending.
             auth = Authorization.find_by(provider: 'openid_connect', uid: hash['uid'])
-            raise Authorization::Provider::AccountError unless auth && auth.user_id.to_s == readiness['native_user_id'] && (!user || user.id == auth.user_id)
+            raise Authorization::Provider::AccountError unless auth &&
+                                                               auth.user_id.to_s == readiness['native_user_id'] &&
+                                                               (!user || user.id == auth.user_id)
+
             next auth
           end
           # Default-off legacy creation is unchanged, but shares the projection lock
           # so a concurrent first login cannot race an exact-subject adoption.
           existing = Authorization.find_by(provider: 'openid_connect', uid: hash['uid'])
           raise Authorization::Provider::AccountError if existing && user && existing.user_id != user.id
+
           existing || super
         end
       rescue Wasalx::Client::RequestFailed

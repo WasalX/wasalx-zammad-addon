@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 WasalX
 require 'minitest/autorun'
@@ -8,27 +9,34 @@ require 'json'
 module Exceptions
   class NotAuthorized < StandardError; end
 end
+
 module ActiveRecord
   class ActiveRecordError < StandardError; end
   class ConnectionNotDefined < ActiveRecordError; end
+
   module SessionStore
     class Session
       class << self
         attr_accessor :records
+
         def find_by(session_id:); records[session_id]; end
       end
     end
   end
+
   class Base
     class << self
       attr_accessor :pool, :opened, :removed
+
       def connection_pool
         pool || raise(ConnectionNotDefined)
       end
+
       def establish_connection
         self.opened += 1
         self.pool = Object.new.tap { |value| value.define_singleton_method(:with_connection) { |&block| block.call } }
       end
+
       def remove_connection
         self.removed += 1
         self.pool = nil
@@ -36,27 +44,33 @@ module ActiveRecord
     end
   end
 end
+
 module Wasalx
   # Machine authority has its own contract suite; these membership fixtures are human-only.
   module ServiceIdentity
     def self.automation?(_user); false; end
     def self.token_allowed?(_user, _token, _purpose); false; end
   end
+
   class Client
     class RequestFailed < StandardError; end
     class << self
       attr_accessor :response, :calls
+
       def post(path, payload, scope:)
         self.calls << [path, payload, scope]
         raise response if response.is_a?(Exception)
+
         response
       end
     end
   end
 end
+
 class WasalxMembership
   class << self
     attr_accessor :records
+
     def find_by(user_id:)
       records[user_id.to_i]
     end
@@ -70,19 +84,24 @@ load File.join(package_root, 'lib/wasalx/membership_projection.rb')
 class User
   class << self
     attr_accessor :record, :query_error
+
     def find_by(id:)
       raise query_error if query_error
+
       record if record&.id == id
     end
   end
 end
+
 class Sessions
   class Event; end
   class << self
     attr_accessor :records
+
     def get(id); records[id]; end
   end
 end
+
 class SessionsController; end
 # The image compatibility gate supplies actual pinned native source. No socket
 # implementation is copied into the fixture or substituted with a fake sender.
@@ -92,7 +111,9 @@ if ENV['WASALX_TEST_NATIVE_ROOT']
   end
   load File.join(ENV.fetch('WASALX_TEST_NATIVE_ROOT'), 'lib/sessions/event/base.rb')
   load File.join(ENV.fetch('WASALX_TEST_NATIVE_ROOT'), 'lib/websocket_server.rb')
-  Sessions::Event::Base.prepend(Wasalx::MembershipAccess::LegacyDirectTransport)
+  if Sessions::Event::Base.instance_methods(false).include?(:websocket_send)
+    Sessions::Event::Base.prepend(Wasalx::MembershipAccess::LegacyDirectTransport)
+  end
   WebsocketServer.singleton_class.prepend(Wasalx::MembershipAccess::LegacyDirectTransport)
 end
 class Authorization
@@ -101,6 +122,7 @@ class Authorization
   end
   class << self
     attr_accessor :record, :created
+
     def transaction; yield; end
     def connection; self; end
     def execute(_sql); end
@@ -116,9 +138,11 @@ class MembershipContractTest < Minitest::Test
     Wasalx::Client.calls = []
     Wasalx::Client.response = { 'allowed' => true, 'authentication_policy' => {
       'mfa_required' => false, 'session_timeout_minutes' => 480, 'policy_version' => 1, 'subject' => 'stable-subject',
-      'mfa_amr_values' => ['mfa'], 'mfa_acr_values' => [] } }
+      'mfa_amr_values' => ['mfa'], 'mfa_acr_values' => []
+    } }
     @user = OpenStruct.new(id: 12, active: true, roles: [OpenStruct.new(name: 'Agent')])
-    @membership = OpenStruct.new(portal_user_id: '30000000-0000-4000-8000-000000000003', subject: 'stable-subject', revision: 4, member_state: 'ACTIVE', portal_role: 'agent')
+    @membership = OpenStruct.new(portal_user_id: '30000000-0000-4000-8000-000000000003', subject: 'stable-subject',
+                                 revision: 4, member_state: 'ACTIVE', portal_role: 'agent')
     User.record = @user
     User.query_error = nil
     ActiveRecord::Base.pool = nil
@@ -180,13 +204,17 @@ class MembershipContractTest < Minitest::Test
     socket = Object.new
     socket.define_singleton_method(:send) { |data| deliveries << data }
     socket.define_singleton_method(:close_websocket) { closes << true }
-    [Sessions::Event::Base, WebsocketServer].each do |native|
+    senders = [WebsocketServer]
+    senders << Sessions::Event::Base if Sessions::Event::Base.instance_methods(false).include?(:websocket_send)
+    senders.each do |native|
       clients = { 'staff' => { session: { 'id' => 12, Wasalx::SessionAssurance::REFERENCE => 'native-session' }, websocket: socket } }
       sender = native == WebsocketServer ? native : native.allocate
       sender.instance_variable_set(:@clients, clients)
       sender.instance_variable_set(:@options, {})
       Sessions.records['staff'] = { user: { 'id' => 12, Wasalx::SessionAssurance::REFERENCE => 'native-session' } }
+      before = deliveries.length
       sender.websocket_send('staff', { ticket: 'allowed before removal' })
+      assert_equal before + 1, deliveries.length
       before = deliveries.length
       Sessions.records.delete('staff')
       @membership.revision += 1 # Including a now-ready re-add must not revive the old socket.
@@ -197,7 +225,79 @@ class MembershipContractTest < Minitest::Test
       sender.websocket_send('public', { event: 'protocol handshake' })
       assert_equal before + 1, deliveries.length
     end
-    assert_equal [true, true], closes
+    assert_equal Array.new(senders.length, true), closes
+  end
+
+  def test_legacy_cookie_login_binds_only_the_native_accepted_session
+    transport = Class.new do
+      def self.create(_id, data, _meta)
+        data
+      end
+
+      singleton_class.prepend(Wasalx::SessionAssurance::LegacySession)
+    end
+    event = Class.new do
+      attr_accessor :cookie_session, :accepted_user
+
+      def initialize(transport)
+        @transport = transport
+        @payload = { 'session_id' => 'owner-a' }
+      end
+
+      def run
+        user = session_user(session_from_cookie)
+        data = user ? { 'id' => user.id } : {}
+        @transport.create('socket', data, { type: 'websocket' })
+      end
+
+      private
+
+      def session_from_cookie
+        cookie_session
+      end
+
+      def session_user(_session)
+        accepted_user
+      end
+
+      prepend Wasalx::SessionAssurance::LegacyLogin
+    end.new(transport)
+
+    assert_empty event.run
+    assert_nil Thread.current[:wasalx_native_login]
+    event.cookie_session = OpenStruct.new(session_id: 'private-cookie', data: { 'user_id' => @user.id })
+    assert_empty event.run
+    event.accepted_user = @user
+    assert_equal 'private-cookie', event.run[Wasalx::SessionAssurance::REFERENCE]
+    assert_nil Thread.current[:wasalx_native_login]
+  end
+
+  def test_native_legacy_dispatch_preserves_positional_and_keyword_calls
+    reference = Wasalx::SessionAssurance::REFERENCE
+    session = { 'id' => 12, reference => 'native-session' }
+    Sessions.records['socket'] = { user: session }
+    positional = Class.new do
+      def run(params)
+        [params[:client_id], params[:session]]
+      end
+
+      prepend Wasalx::MembershipAccess::LegacyEvents
+    end.new
+    keyword = Class.new do
+      def run(client_id:, session:)
+        [client_id, session]
+      end
+
+      prepend Wasalx::MembershipAccess::LegacyEvents
+    end.new
+
+    params = { client_id: 'socket', session: session }
+    assert_equal ['socket', session], positional.run(params)
+    assert_equal ['socket', session], keyword.run(**params)
+    Sessions.records.delete('socket')
+    rejected = { event: 'error', data: { state: 'no_session' } }
+    assert_equal rejected, positional.run(params)
+    assert_equal rejected, keyword.run(**params)
   end
 
   def test_legacy_and_service_accounts_do_not_depend_on_membership_network_calls
@@ -208,7 +308,8 @@ class MembershipContractTest < Minitest::Test
 
   def test_native_role_drift_is_denied_without_modifying_independent_group_grants
     WasalxMembership.records[12] = @membership
-    User.record = OpenStruct.new(id: 12, active: true, roles: [OpenStruct.new(name: 'Agent'), OpenStruct.new(name: 'Admin')])
+    User.record = OpenStruct.new(id: 12, active: true,
+                                 roles: [OpenStruct.new(name: 'Agent'), OpenStruct.new(name: 'Admin')])
     refute Wasalx::MembershipAccess.allowed?(@user)
     User.record.roles = []
     refute Wasalx::MembershipAccess.allowed?(@user)
@@ -218,7 +319,8 @@ class MembershipContractTest < Minitest::Test
   def test_managed_access_uses_immutable_portal_identity_native_id_and_current_revision
     WasalxMembership.records[12] = @membership
     assert Wasalx::MembershipAccess.allowed?(@user)
-    assert_equal ['/internal/v1/zammad/membership/check', { user_id: @membership.portal_user_id, native_user_id: '12', revision: 4 }, 'zammad:membership'], Wasalx::Client.calls.last
+    identity = { user_id: @membership.portal_user_id, native_user_id: '12', revision: 4 }
+    assert_equal ['/internal/v1/zammad/membership/check', identity, 'zammad:membership'], Wasalx::Client.calls.last
     Wasalx::Client.response = { 'allowed' => false }
     refute Wasalx::MembershipAccess.allowed?(@user)
     Wasalx::Client.response = Wasalx::Client::RequestFailed.new
@@ -245,6 +347,7 @@ class MembershipContractTest < Minitest::Test
     Wasalx::Client.response = { 'allowed' => false }
     controller = Class.new do
       def session; OpenStruct.new(id: nil); end
+
       def authentication_check_prerequesits(user, auth_type)
         raise 'native authentication must not be reached'
       end
@@ -253,6 +356,7 @@ class MembershipContractTest < Minitest::Test
     assert_raises(Exceptions::NotAuthorized) { controller.send(:authentication_check_prerequesits, @user, 'session') }
     channel = Class.new do
       attr_accessor :current_user, :connection
+
       def transmit(data, **options); raise 'private data must not be transmitted'; end
       def execute(data); raise 'stale session must not execute'; end
       prepend Wasalx::MembershipAccess::CableChannel
@@ -280,9 +384,16 @@ class MembershipContractTest < Minitest::Test
   def test_identity_request_rejects_foreign_tenant_or_instance_and_invalid_provenance
     ENV['WASALX_TENANT_ID'] = '10000000-0000-4000-8000-000000000001'
     ENV['WASALX_ZAMMAD_INSTANCE_ID'] = '11000000-0000-4000-8000-000000000001'
-    payload = { 'action' => 'APPLY', 'tenant_id' => ENV['WASALX_TENANT_ID'], 'instance_id' => ENV['WASALX_ZAMMAD_INSTANCE_ID'], 'user_id' => @membership.portal_user_id, 'subject' => 'stable-subject', 'email' => 'staff@example.test', 'name' => 'Staff Member', 'role' => 'agent', 'state' => 'ACTIVE', 'revision' => 4, 'native_user_id' => nil, 'adopt_user_id' => nil }
+    payload = { 'action' => 'APPLY', 'tenant_id' => ENV['WASALX_TENANT_ID'],
+                'instance_id' => ENV['WASALX_ZAMMAD_INSTANCE_ID'], 'user_id' => @membership.portal_user_id,
+                'subject' => 'stable-subject', 'email' => 'staff@example.test', 'name' => 'Staff Member',
+                'role' => 'agent', 'state' => 'ACTIVE', 'revision' => 4,
+                'native_user_id' => nil, 'adopt_user_id' => nil }
     Wasalx::MembershipProjection.validate!(payload)
-    { 'tenant_id' => '20000000-0000-4000-8000-000000000002', 'instance_id' => '22000000-0000-4000-8000-000000000002', 'revision' => 0, 'subject' => "subject\n", 'email' => 'Staff@example.test', 'role' => 'admin', 'native_user_id' => '0' }.each do |key, value|
+    { 'tenant_id' => '20000000-0000-4000-8000-000000000002',
+      'instance_id' => '22000000-0000-4000-8000-000000000002',
+      'revision' => 0, 'subject' => "subject\n", 'email' => 'Staff@example.test', 'role' => 'admin',
+      'native_user_id' => '0' }.each do |key, value|
       assert_raises(ArgumentError) { Wasalx::MembershipProjection.validate!(payload.merge(key => value)) }
     end
     assert_raises(ArgumentError) { Wasalx::MembershipProjection.validate!(payload.merge('unknown' => true)) }
