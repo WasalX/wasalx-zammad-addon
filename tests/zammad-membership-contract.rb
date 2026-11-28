@@ -5,6 +5,20 @@
 require 'minitest/autorun'
 require 'ostruct'
 require 'json'
+require 'pathname'
+
+module ActiveSupport
+  module Concern
+    def included(base = nil)
+      super if base
+    end
+  end
+end
+
+MEMBERSHIP_PACKAGE_ROOT = ENV.fetch('WASALX_TEST_PACKAGE_ROOT', File.expand_path('../zammad-package', __dir__))
+%w[client service_identity session_assurance membership_access membership_projection].each do |library|
+  require File.join(MEMBERSHIP_PACKAGE_ROOT, 'lib/wasalx', library)
+end
 
 module Exceptions
   class NotAuthorized < StandardError; end
@@ -76,10 +90,6 @@ class WasalxMembership
     end
   end
 end
-package_root = ENV.fetch('WASALX_TEST_PACKAGE_ROOT', File.expand_path('../zammad-package', __dir__))
-load File.join(package_root, 'lib/wasalx/session_assurance.rb')
-load File.join(package_root, 'lib/wasalx/membership_access.rb')
-load File.join(package_root, 'lib/wasalx/membership_projection.rb')
 
 class User
   class << self
@@ -111,10 +121,6 @@ if ENV['WASALX_TEST_NATIVE_ROOT']
   end
   load File.join(ENV.fetch('WASALX_TEST_NATIVE_ROOT'), 'lib/sessions/event/base.rb')
   load File.join(ENV.fetch('WASALX_TEST_NATIVE_ROOT'), 'lib/websocket_server.rb')
-  if Sessions::Event::Base.instance_methods(false).include?(:websocket_send)
-    Sessions::Event::Base.prepend(Wasalx::MembershipAccess::LegacyDirectTransport)
-  end
-  WebsocketServer.singleton_class.prepend(Wasalx::MembershipAccess::LegacyDirectTransport)
 end
 class Authorization
   class Provider
@@ -196,8 +202,26 @@ class MembershipContractTest < Minitest::Test
     assert_equal 1, Authorization.created
   end
 
+  def test_initializer_guards_direct_and_included_event_senders
+    sender = Module.new do
+      def websocket_send(_client_id, _data); end
+    end
+    direct = Class.new do
+      def websocket_send(_client_id, _data); end
+    end
+    included = Class.new { include sender }
+    absent = Class.new
+    [direct, included, absent].each { |event_base| prepare_legacy_transports(event_base, Class.new) }
+
+    guard = Wasalx::MembershipAccess::LegacyDirectTransport
+    assert_equal guard, direct.instance_method(:websocket_send).owner
+    assert_equal guard, included.instance_method(:websocket_send).owner
+    refute_respond_to absent.new, :websocket_send
+  end
+
   def test_native_legacy_transports_deny_queued_private_delivery_after_session_storage_is_destroyed
     skip 'Native source runs in the pinned image compatibility gate' unless ENV['WASALX_TEST_NATIVE_ROOT']
+    prepare_legacy_transports(Sessions::Event::Base, WebsocketServer)
     WasalxMembership.records[12] = @membership
     deliveries = []
     closes = []
@@ -205,10 +229,10 @@ class MembershipContractTest < Minitest::Test
     socket.define_singleton_method(:send) { |data| deliveries << data }
     socket.define_singleton_method(:close_websocket) { closes << true }
     senders = [WebsocketServer]
-    senders << Sessions::Event::Base if Sessions::Event::Base.instance_methods(false).include?(:websocket_send)
-    senders.each do |native|
+    event_sender = Sessions::Event::Base.allocate
+    senders << event_sender if event_sender.respond_to?(:websocket_send)
+    senders.each do |sender|
       clients = { 'staff' => { session: { 'id' => 12, Wasalx::SessionAssurance::REFERENCE => 'native-session' }, websocket: socket } }
-      sender = native == WebsocketServer ? native : native.allocate
       sender.instance_variable_set(:@clients, clients)
       sender.instance_variable_set(:@options, {})
       Sessions.records['staff'] = { user: { 'id' => 12, Wasalx::SessionAssurance::REFERENCE => 'native-session' } }
@@ -278,26 +302,32 @@ class MembershipContractTest < Minitest::Test
     Sessions.records['socket'] = { user: session }
     positional = Class.new do
       def run(params)
-        [params[:client_id], params[:session]]
+        [params[:event], params[:client_id], params[:session]]
       end
 
       prepend Wasalx::MembershipAccess::LegacyEvents
     end.new
     keyword = Class.new do
-      def run(client_id:, session:)
-        [client_id, session]
+      def run(event:, client_id: nil, session: nil)
+        [event, client_id, session]
       end
 
       prepend Wasalx::MembershipAccess::LegacyEvents
     end.new
 
-    params = { client_id: 'socket', session: session }
-    assert_equal ['socket', session], positional.run(params)
-    assert_equal ['socket', session], keyword.run(**params)
+    params = { event: 'ping', client_id: 'socket', session: session }
+    assert_equal ['ping', 'socket', session], positional.run(params)
+    assert_equal ['ping', 'socket', session], keyword.run(**params)
     Sessions.records.delete('socket')
     rejected = { event: 'error', data: { state: 'no_session' } }
     assert_equal rejected, positional.run(params)
     assert_equal rejected, keyword.run(**params)
+    assert_equal ['ping', 'public', {}], positional.run({ event: 'ping', client_id: 'public', session: {} })
+    assert_equal ['ping', 'public', nil], keyword.run(event: 'ping', client_id: 'public')
+    assert_equal rejected, positional.run({ event: 'ping' })
+    assert_equal rejected, keyword.run(event: 'ping')
+    assert_equal rejected, keyword.run(event: 'ping', client_id: nil)
+    assert_equal rejected, positional.run(nil)
   end
 
   def test_legacy_and_service_accounts_do_not_depend_on_membership_network_calls
@@ -397,5 +427,46 @@ class MembershipContractTest < Minitest::Test
       assert_raises(ArgumentError) { Wasalx::MembershipProjection.validate!(payload.merge(key => value)) }
     end
     assert_raises(ArgumentError) { Wasalx::MembershipProjection.validate!(payload.merge('unknown' => true)) }
+  end
+
+  private
+
+  def prepare_legacy_transports(event_base, websocket_server)
+    scope = Module.new
+    config = Object.new
+    config.define_singleton_method(:to_prepare) { |&prepare| prepare.call }
+    rails = OpenStruct.new(root: Pathname.new(MEMBERSHIP_PACKAGE_ROOT), application: OpenStruct.new(config: config))
+    scope.const_set(:Rails, rails)
+    scope.const_set(:WebsocketServer, websocket_server)
+    models = %i[
+      UploadCacheCleanupJob Ticket User ApplicationController GraphqlChannel
+      Authorization SessionsController Token Sessions
+    ]
+    models.each { |name| scope.const_set(name, Class.new) }
+    action_dispatch = scope.const_set(:ActionDispatch, Module.new)
+    action_dispatch.const_set(:Session, Module.new).const_set(:ActiveRecordStore, Class.new)
+    scope.const_set(:ApplicationCable, Module.new).const_set(:Connection, Class.new)
+    scope.const_set(:Auth, Module.new).const_set(:User, Class.new)
+    omni_auth = scope.const_set(:OmniAuth, Module.new)
+    omni_auth.const_set(:Strategies, Module.new).const_set(:OidcDatabase, Class.new)
+    scope::Sessions.const_set(:Event, Class.new)
+    scope::Sessions::Event.const_set(:Base, event_base)
+    scope::Sessions::Event.const_set(:Login, Class.new)
+    scope::Ticket.const_set(:Article, Class.new)
+    scope::Ticket::Article.const_set(:EnqueueCommunicateWasalxJob, Module.new)
+    scope::Ticket::Article.const_set(:NormalizeWasalxMessageId, Module.new)
+    scope::Ticket.const_set(:EnqueueWasalxTicketStateJob, Module.new)
+    scope::User.const_set(:TwoFactorPreference, Class.new)
+
+    # Keep unrelated session concerns from mutating the shared test modules.
+    addon_scope = scope.const_set(:Wasalx, Module.new { include Wasalx })
+    refresh = addon_scope.const_set(:SessionRefresh, Module.new do
+      def self.protect_models!; end
+    end)
+    refresh.const_set(:Store, Module.new)
+    assurance = addon_scope.const_set(:SessionAssurance, Module.new { include Wasalx::SessionAssurance })
+    assurance.const_set(:OidcVerification, Module.new)
+
+    load File.join(MEMBERSHIP_PACKAGE_ROOT, 'config/initializers/wasalx.rb'), scope
   end
 end

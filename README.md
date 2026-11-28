@@ -52,6 +52,12 @@ to keep the authorized ticket target stable. The package HTTP client uses a
 5-second connect timeout and a 15-second timeout per read. These are phase
 timeouts. Native updates to the same ticket wait for the lock to release.
 
+## Legacy session guards
+
+WebSocket and long-polling session events must supply a client ID, including
+before sign-in. The add-on also guards direct event senders when the native
+event base exposes one.
+
 ## Rebuild retained packages
 
 Run `node historical-source/rebuild.mjs <output-directory>` from a Git clone
