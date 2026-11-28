@@ -165,8 +165,9 @@ module Wasalx
     module LegacyEvents
       def run(*args, **kwargs)
         params = args.empty? ? kwargs : args.first
-        return { event: 'error', data: { state: 'no_session' } } unless Wasalx::MembershipAccess.legacy_allowed?(
-          params[:client_id], params[:session]
+        client_id = params[:client_id] if params.is_a?(Hash)
+        return { event: 'error', data: { state: 'no_session' } } unless client_id && Wasalx::MembershipAccess.legacy_allowed?(
+          client_id, params[:session]
         )
 
         super

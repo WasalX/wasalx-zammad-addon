@@ -50,7 +50,7 @@ Rails.application.config.to_prepare do
   # Zammad 7.2 sends through WebsocketServer; older events also send directly.
   event_base = Sessions::Event::Base
   direct_transport = Wasalx::MembershipAccess::LegacyDirectTransport
-  if event_base.instance_methods(false).include?(:websocket_send) && !(event_base < direct_transport)
+  if event_base.method_defined?(:websocket_send) && !(event_base < direct_transport)
     event_base.prepend(direct_transport)
   end
 

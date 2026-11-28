@@ -4,7 +4,6 @@
 require_relative 'zammad-membership-contract'
 require 'securerandom'
 require 'uri'
-load File.join(ENV.fetch('WASALX_TEST_PACKAGE_ROOT', File.expand_path('../zammad-package', __dir__)), 'lib/wasalx/session_refresh.rb')
 
 module Exceptions
   class UnprocessableContent < StandardError; end
