@@ -657,5 +657,8 @@ msgstr "تعذّر على المتصفح حفظ طلب القالب، ولم ي�
 msgid "Could not confirm the send. You can change the template or its values and try again."
 msgstr "تعذّر تأكيد الإرسال. يمكنك تغيير القالب أو قيمه والمحاولة مرة أخرى."
 
+msgid "Set payment responsibility for this Meta account before sending a template."
+msgstr "حدّد الجهة المسؤولة عن الدفع لهذا الحساب على ميتا قبل إرسال قالب."
+
 msgid "An earlier send was already queued. Your changes were not sent."
 msgstr "أُدرج إرسال سابق في قائمة الانتظار. لم تُرسل تغييراتك."

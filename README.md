@@ -47,6 +47,9 @@ request already queued a delivery, the dialog shows its status and tells you
 that your changes were not sent. The browser keeps only the recovery
 identifiers. Use **Send another template** when the prior send has settled.
 
+If the dialog says payment responsibility is required, ask your workspace
+administrator to set it for the Meta account before sending a template.
+
 Template requests hold the Zammad ticket row lock through the platform call
 to keep the authorized ticket target stable. The package HTTP client uses a
 5-second connect timeout and a 15-second timeout per read. These are phase

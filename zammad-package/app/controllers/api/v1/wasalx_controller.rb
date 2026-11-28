@@ -165,6 +165,10 @@ class Api::V1::WasalxController < ApplicationController
              status: request.get? ? :ok : :accepted
     end
   rescue Wasalx::Client::RequestFailed => e
+    if !request.get? && e.http_status == 409 && e.code == 'META_TICKET_TEMPLATE_PAYMENT_RESPONSIBILITY_REQUIRED'
+      return render json: { code: e.code }, status: :conflict
+    end
+
     status = { 401 => :forbidden, 403 => :forbidden, 404 => :not_found, 400 => :bad_request, 409 => :conflict }.fetch(
       e.http_status, :service_unavailable
     )
