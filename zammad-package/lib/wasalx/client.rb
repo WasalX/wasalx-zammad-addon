@@ -130,7 +130,9 @@ module Wasalx
       end
 
       parsed = JSON.parse(response.body)
-      raise TemporaryRequestFailed, 'WasalX returned an invalid JSON value' unless parsed.is_a?(Hash) || parsed.is_a?(Array)
+      unless parsed.is_a?(Hash) || parsed.is_a?(Array)
+        raise TemporaryRequestFailed, 'WasalX returned an invalid JSON value'
+      end
 
       parsed
     rescue JSON::ParserError
