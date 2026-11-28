@@ -8,7 +8,7 @@ require 'json'
 require 'pathname'
 
 MEMBERSHIP_PACKAGE_ROOT = ENV.fetch('WASALX_TEST_PACKAGE_ROOT', File.expand_path('../zammad-package', __dir__))
-%w[client service_identity session_assurance membership_access membership_projection session_refresh].each do |library|
+%w[client service_identity session_assurance membership_access membership_projection].each do |library|
   require File.join(MEMBERSHIP_PACKAGE_ROOT, 'lib/wasalx', library)
 end
 
@@ -427,11 +427,14 @@ class MembershipContractTest < Minitest::Test
     scope = Module.new
     config = Object.new
     config.define_singleton_method(:to_prepare) { |&prepare| prepare.call }
-    scope.const_set(:Rails, OpenStruct.new(root: Pathname.new(MEMBERSHIP_PACKAGE_ROOT), application: OpenStruct.new(config: config)))
+    rails = OpenStruct.new(root: Pathname.new(MEMBERSHIP_PACKAGE_ROOT), application: OpenStruct.new(config: config))
+    scope.const_set(:Rails, rails)
     scope.const_set(:WebsocketServer, websocket_server)
-    %i[UploadCacheCleanupJob Ticket User ApplicationController GraphqlChannel Authorization SessionsController Token Sessions].each do |name|
-      scope.const_set(name, Class.new)
-    end
+    models = %i[
+      UploadCacheCleanupJob Ticket User ApplicationController GraphqlChannel
+      Authorization SessionsController Token Sessions
+    ]
+    models.each { |name| scope.const_set(name, Class.new) }
     action_dispatch = scope.const_set(:ActionDispatch, Module.new)
     action_dispatch.const_set(:Session, Module.new).const_set(:ActiveRecordStore, Class.new)
     scope.const_set(:ApplicationCable, Module.new).const_set(:Connection, Class.new)
