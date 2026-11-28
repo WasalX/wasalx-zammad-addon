@@ -13,11 +13,12 @@ require 'zlib'
 module Wasalx
   class Client
     class RequestFailed < StandardError
-      attr_reader :http_status
+      attr_reader :http_status, :code
 
-      def initialize(message = nil, http_status: nil)
+      def initialize(message = nil, http_status: nil, code: nil)
         super(message)
         @http_status = http_status
+        @code = code
       end
 
       def retryable?
@@ -104,8 +105,10 @@ module Wasalx
         http.request(request)
       end
       if !response.is_a?(Net::HTTPSuccess)
-        error = retryable_status?(response.code.to_i) ? TemporaryRequestFailed : PermanentRequestFailed
-        raise error.new("WasalX returned HTTP #{response.code}", http_status: response.code.to_i)
+        status = response.code.to_i
+        error = retryable_status?(status) ? TemporaryRequestFailed : PermanentRequestFailed
+        code = conflict_code(response.body) if status == 409
+        raise error.new("WasalX returned HTTP #{response.code}", http_status: status, code: code)
       end
 
       parsed = JSON.parse(response.body)
@@ -117,6 +120,13 @@ module Wasalx
     rescue Net::OpenTimeout, Net::ReadTimeout, Timeout::Error, SocketError, EOFError,
            SystemCallError, OpenSSL::SSL::SSLError => e
       raise TemporaryRequestFailed, "WasalX request failed (#{e.class.name})"
+    end
+
+    def self.conflict_code(body)
+      parsed = JSON.parse(body.to_s)
+      parsed['code'] if parsed.is_a?(Hash) && parsed['code'].is_a?(String)
+    rescue JSON::ParserError
+      nil
     end
 
     def self.service_token(scope, actor, method, target, body, group_header = nil)
@@ -174,6 +184,6 @@ module Wasalx
     def self.retryable_status?(status)
       [408, 425, 429].include?(status) || status >= 500
     end
-    private_class_method :request_json, :service_token, :actor_group_header, :actor_claims, :base64url, :retryable_status?
+    private_class_method :request_json, :conflict_code, :service_token, :actor_group_header, :actor_claims, :base64url, :retryable_status?
   end
 end

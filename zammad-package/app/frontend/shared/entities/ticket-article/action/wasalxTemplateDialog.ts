@@ -307,6 +307,7 @@ export async function openWasalxTemplateDialog(
       send.disabled = close.disabled = select.disabled = true
       for (const field of fields) field.readOnly = true
       status.textContent = i18n.t('Queueing the template…')
+      let failureMessage = retryMessage
       try {
         const response = await request({
           scope: recoveryScope,
@@ -315,8 +316,22 @@ export async function openWasalxTemplateDialog(
           template_sha256: selected.semanticSha256,
           parameters: values,
         })
-        if (!response.ok && response.status !== 409)
-          throw new Error('Template delivery unavailable')
+        if (!response.ok) {
+          if (response.status !== 409)
+            throw new Error('Template delivery unavailable')
+          const conflict: { code?: string } | null = await response
+            .json()
+            .catch(() => null)
+          if (
+            conflict?.code ===
+            'META_TICKET_TEMPLATE_PAYMENT_RESPONSIBILITY_REQUIRED'
+          ) {
+            failureMessage = i18n.t(
+              'Set payment responsibility for this Meta account before sending a template.',
+            )
+            throw new Error(conflict.code)
+          }
+        }
         // A changed selection can only queue under this token if it is unused.
         // If the earlier send won, show its receipt instead.
         const receipt = response.ok
@@ -339,7 +354,7 @@ export async function openWasalxTemplateDialog(
             ),
           )
       } catch {
-        status.textContent = retryMessage
+        status.textContent = failureMessage
         send.disabled = select.disabled = false
         for (const field of fields) field.readOnly = false
       } finally {

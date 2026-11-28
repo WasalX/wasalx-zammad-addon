@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 WasalX
+import { readFileSync } from 'node:fs'
+
 import { createNode, type FormKitNode } from '@formkit/core'
 import * as defaultRules from '@formkit/rules'
 import { createValidationPlugin } from '@formkit/validation'
@@ -352,13 +354,8 @@ describe('WasalX retained reply validation lifecycle', () => {
 })
 
 describe('WasalX template dialog', () => {
-  test('recovers without retaining inputs and starts a new request only on explicit action', async () => {
-    const modulePath = `${process.cwd()}/../../zammad-package/app/frontend/shared/entities/ticket-article/action/wasalxTemplateDialog.ts`
-    const { openWasalxTemplateDialog } = await import(modulePath)
-    const originalLang = document.documentElement.lang
-    const originalDir = document.documentElement.dir
-    document.documentElement.lang = 'ar'
-    document.documentElement.dir = 'rtl'
+  const modulePath = `${process.cwd()}/../../zammad-package/app/frontend/shared/entities/ticket-article/action/wasalxTemplateDialog.ts`
+  const stubShowModal = () => {
     const prototype = HTMLDialogElement.prototype
     const showModal = Object.getOwnPropertyDescriptor(prototype, 'showModal')
     Object.defineProperty(prototype, 'showModal', {
@@ -367,6 +364,19 @@ describe('WasalX template dialog', () => {
         this.open = true
       },
     })
+    return () => {
+      if (showModal) Object.defineProperty(prototype, 'showModal', showModal)
+      else Reflect.deleteProperty(prototype, 'showModal')
+    }
+  }
+
+  test('recovers without retaining inputs and starts a new request only on explicit action', async () => {
+    const { openWasalxTemplateDialog } = await import(modulePath)
+    const originalLang = document.documentElement.lang
+    const originalDir = document.documentElement.dir
+    document.documentElement.lang = 'ar'
+    document.documentElement.dir = 'rtl'
+    const restoreShowModal = stubShowModal()
     const scope = 'b'.repeat(64)
     vi.mocked(globalThis.crypto.randomUUID)
       .mockReturnValueOnce('00000000-0000-4000-8000-000000000042')
@@ -507,9 +517,100 @@ describe('WasalX template dialog', () => {
       document.querySelector('dialog')?.remove()
       document.documentElement.lang = originalLang
       document.documentElement.dir = originalDir
-      if (showModal) Object.defineProperty(prototype, 'showModal', showModal)
-      else Reflect.deleteProperty(prototype, 'showModal')
+      restoreShowModal()
       vi.unstubAllGlobals()
     }
   })
+
+  test.each([
+    [
+      'en-us',
+      'ltr',
+      'Set payment responsibility for this Meta account before sending a template.',
+    ],
+    [
+      'ar',
+      'rtl',
+      'حدّد الجهة المسؤولة عن الدفع لهذا الحساب على ميتا قبل إرسال قالب.',
+    ],
+  ])(
+    'shows the payment responsibility conflict in %s',
+    async (locale, direction, message) => {
+      const { openWasalxTemplateDialog } = await import(modulePath)
+      const catalog = readFileSync(
+        `${process.cwd()}/../../zammad-package/i18n/wasalx.${locale}.po`,
+        'utf8',
+      )
+      const translations = new Map(
+        Array.from(
+          catalog.matchAll(/^msgid (".*")\r?\nmsgstr (".*")$/gmu),
+          ([, source, target]): [string, string] => [
+            JSON.parse(source),
+            JSON.parse(target),
+          ],
+        ),
+      )
+      const html = document.documentElement
+      const { lang: originalLang, dir: originalDir } = html
+      const scope = 'c'.repeat(64)
+      const restoreShowModal = stubShowModal()
+      html.lang = locale
+      html.dir = ''
+      const translate = vi
+        .spyOn(i18n, 't')
+        .mockImplementation((key) => translations.get(key) ?? key)
+      const fetchTemplate = vi.fn(async (url: string, init: RequestInit) => {
+        if (url.endsWith('?recovery=1')) return Response.json({ scope })
+        if (init.method === 'POST')
+          return Response.json(
+            { code: 'META_TICKET_TEMPLATE_PAYMENT_RESPONSIBILITY_REQUIRED' },
+            { status: 409 },
+          )
+        return Response.json({
+          window: 'CLOSED',
+          templates: [
+            {
+              id: '44',
+              name: 'order_update',
+              language: 'en',
+              text: 'Order update',
+              parameterCount: 0,
+              semanticSha256: 'a'.repeat(64),
+            },
+          ],
+        })
+      })
+      vi.stubGlobal('fetch', fetchTemplate)
+
+      try {
+        await openWasalxTemplateDialog('42', (state: string) => state)
+        const dialog = document.querySelector('dialog')!
+        expect(dialog.dir).toBe(direction)
+        const select = dialog.querySelector('select')!
+        select.value = '44'
+        select.dispatchEvent(new Event('change'))
+        dialog
+          .querySelector('form')!
+          .dispatchEvent(new Event('submit', { cancelable: true }))
+
+        const status = dialog.querySelector('[role="status"]')!
+        await vi.waitFor(() => expect(status.textContent).toBe(message))
+        expect(
+          translations.get(
+            'Set payment responsibility for this Meta account before sending a template.',
+          ),
+        ).toBe(message)
+        expect(fetchTemplate).toHaveBeenCalledTimes(3)
+        expect(select.disabled).toBe(false)
+      } finally {
+        translate.mockRestore()
+        sessionStorage.removeItem(`wasalx:ticket-template:${scope}`)
+        document.querySelector('dialog')?.remove()
+        html.lang = originalLang
+        html.dir = originalDir
+        restoreShowModal()
+        vi.unstubAllGlobals()
+      }
+    },
+  )
 })

@@ -913,6 +913,14 @@ class ZammadAgentPanelContractTest < Minitest::Test
       assert_equal response, controller.rendered_status
       assert_nil controller.rendered
     end
+
+    code = 'META_TICKET_TEMPLATE_PAYMENT_RESPONSIBILITY_REQUIRED'
+    controller = ticket_template_controller(get: false)
+    controller.params[:input][:scope] = scope
+    Wasalx::Client.post_results = [Wasalx::Client::RequestFailed.new('upstream details', http_status: 409, code: code)]
+    controller.ticket_templates
+    assert_equal :conflict, controller.rendered_status
+    assert_equal({ code: code }, controller.rendered)
   end
 
   def ticket_template_scope
