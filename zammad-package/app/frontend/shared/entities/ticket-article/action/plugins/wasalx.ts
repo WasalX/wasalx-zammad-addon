@@ -97,16 +97,26 @@ const replyEditor = (target: ComposerTarget) => {
   return typeof context?.getEditorValue === 'function' ? context : undefined
 }
 
-const prepareWasalxComposer = (
+type ComposerHook = (
   ticket: TicketById,
   target: ComposerTarget,
   legacyForm?: FormRef,
-) => {
+) => void
+
+const prepareWasalxComposer: ComposerHook = (ticket, target, legacyForm) => {
   const form = isComposerForm(target) ? target : legacyForm
   observeWasalxValidationRemoval(form?.getNodeByName('body'))
   observeWasalxValidationRemoval(form?.getNodeByName('attachments'))
-  const editor = replyEditor(target)
-  if (editor) attachWasalxReplyPreview(ticket, editor, form)
+  const body = replyEditor(target)
+  if (body) attachWasalxReplyPreview(ticket, body, form)
+}
+
+const detachWasalxReplyPreviewFromComposer: ComposerHook = (
+  _ticket,
+  target,
+) => {
+  const body = replyEditor(target)
+  if (body) detachWasalxReplyPreview(body)
 }
 
 const actionPlugin: TicketArticleActionPlugin = {
@@ -166,10 +176,7 @@ const actionPlugin: TicketArticleActionPlugin = {
       contentType: 'text/plain',
       onOpened: prepareWasalxComposer,
       onSelected: prepareWasalxComposer,
-      onDeselected: (_ticket, target: ComposerTarget) => {
-        const editor = replyEditor(target)
-        if (editor) detachWasalxReplyPreview(editor)
-      },
+      onDeselected: detachWasalxReplyPreviewFromComposer,
       editorMeta: {
         footer: {
           maxlength: 4096,
