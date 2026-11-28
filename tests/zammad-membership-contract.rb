@@ -7,6 +7,14 @@ require 'ostruct'
 require 'json'
 require 'pathname'
 
+module ActiveSupport
+  module Concern
+    def included(base = nil)
+      super if base
+    end
+  end
+end
+
 MEMBERSHIP_PACKAGE_ROOT = ENV.fetch('WASALX_TEST_PACKAGE_ROOT', File.expand_path('../zammad-package', __dir__))
 %w[client service_identity session_assurance membership_access membership_projection].each do |library|
   require File.join(MEMBERSHIP_PACKAGE_ROOT, 'lib/wasalx', library)
