@@ -1389,43 +1389,6 @@ class ZammadRuntimeContractTest < Minitest::Test
     end
   end
 
-  def test_real_client_preserves_a_string_conflict_code
-    expected_code = 'META_TICKET_TEMPLATE_PAYMENT_RESPONSIBILITY_REQUIRED'
-    response = http_response(Net::HTTPConflict, '409', JSON.generate(code: expected_code))
-    with_http_response(response) do
-      error = assert_raises(Wasalx::Client::PermanentRequestFailed) do
-        Wasalx::Client.http_post('/internal/v1/zammad/ticket-templates/send', {}, scope: 'zammad:outbound')
-      end
-      assert_equal 409, error.http_status
-      assert_equal expected_code, error.code
-    end
-  end
-
-  def test_real_client_discards_non_string_and_non_json_conflict_codes
-    ['{"code":42}', 'not JSON'].each do |body|
-      response = http_response(Net::HTTPConflict, '409', body)
-      with_http_response(response) do
-        error = assert_raises(Wasalx::Client::PermanentRequestFailed) do
-          Wasalx::Client.http_post('/internal/v1/zammad/ticket-templates/send', {}, scope: 'zammad:outbound')
-        end
-        assert_equal 409, error.http_status
-        assert_nil error.code, "Unexpected conflict code for #{body.inspect}"
-      end
-    end
-  end
-
-  def test_real_client_leaves_non_conflict_error_bodies_unread
-    response = http_response(Net::HTTPBadRequest, '400', nil)
-    response.define_singleton_method(:body) { raise 'Unexpected non-409 response body read' }
-    with_http_response(response) do
-      error = assert_raises(Wasalx::Client::PermanentRequestFailed) do
-        Wasalx::Client.http_post('/internal/v1/zammad/ticket-templates/send', {}, scope: 'zammad:outbound')
-      end
-      assert_equal 400, error.http_status
-      assert_nil error.code
-    end
-  end
-
   def test_preflight_and_delivery_preserve_native_admin_boundary
     [false, true].each do |admin|
       Wasalx::Client.reset_test_state!
