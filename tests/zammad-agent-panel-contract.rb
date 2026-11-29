@@ -237,6 +237,20 @@ class Group
   end
 end
 
+class Sla
+  def self.order(_column) = []
+end
+
+class Calendar
+  class << self
+    attr_accessor :records
+
+    def order(column)
+      records.sort_by { |record| record.attributes.fetch(column.to_s) }
+    end
+  end
+end
+
 TestStoreItem = Struct.new(:id, :filename, :file_size, :content, :preferences, :object, :o_id, :created_by_id,
                            :created_at, keyword_init: true) do
   alias size file_size
@@ -1971,6 +1985,30 @@ class ZammadAgentPanelContractTest < Minitest::Test
       current_user: FakeUser.new(%w[admin])
     ).execute
     assert_nil panel[:portal_url]
+  end
+
+  def test_service_catalog_preserves_calendar_business_hours_and_holidays
+    business_hours = {
+      'mon' => { 'active' => true, 'timeframes' => [['09:00', '12:00'], ['13:00', '17:00']] },
+      'sun' => { 'active' => false, 'timeframes' => [['09:00', '17:00']] }
+    }
+    public_holidays = {
+      '2027-01-01' => { 'active' => true, 'summary' => 'Example holiday' },
+      '2027-01-02' => { 'active' => true, 'summary' => 'Removed holiday', 'removed' => true }
+    }
+    first = {
+      'id' => 1, 'name' => 'With holidays', 'active' => true, 'timezone' => 'America/New_York',
+      'business_hours' => business_hours, 'public_holidays' => public_holidays
+    }
+    second = first.merge('id' => 2, 'name' => 'Without holidays', 'public_holidays' => {})
+    record = Struct.new(:attributes)
+    Calendar.records = [second, first].map { |entry| record.new(entry.merge('default' => false)) }
+    controller = Api::V1::WasalxController.new
+    controller.define_singleton_method(:ensure_group_service!) { true }
+
+    controller.service_catalog
+
+    assert_equal({ slas: [], calendars: [first, second] }, controller.rendered)
   end
 
   def test_controller_requires_agent_read_access_before_rendering_panel

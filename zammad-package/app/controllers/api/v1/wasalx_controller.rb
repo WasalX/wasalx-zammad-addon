@@ -42,7 +42,7 @@ class Api::V1::WasalxController < ApplicationController
     ensure_group_service!
     render json: { slas: Sla.order(:id).map { |sla| sla.attributes.slice('id', 'name', 'active', 'calendar_id') },
                    calendars: Calendar.order(:id).map { |calendar|
-                     calendar.attributes.slice('id', 'name', 'active', 'timezone')
+                     calendar.attributes.slice('id', 'name', 'active', 'timezone', 'business_hours', 'public_holidays')
                    } }
   end
 

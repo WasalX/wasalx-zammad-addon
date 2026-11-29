@@ -61,6 +61,22 @@ WebSocket and long-polling session events must supply a client ID, including
 before sign-in. The add-on also guards direct event senders when the native
 event base exposes one.
 
+## Service catalog calendars
+
+`GET /api/v1/wasalx/service/catalog` returns the stored Zammad schedule for
+each entry in `calendars`. The existing WasalX runtime service token can read
+the catalog.
+
+- `business_hours` is an object keyed by weekday (`mon` through `sun`). Each
+  configured day has an `active` boolean and `timeframes`, an array of
+  `["HH:MM", "HH:MM"]` start and end pairs in the calendar's `timezone`.
+  Zammad stores end of day as `23:59` and treats it as midnight at the end of
+  that day. Inactive weekdays can still contain timeframes.
+- `public_holidays` is an object keyed by local date (`YYYY-MM-DD`). Entries
+  carry `active` and can include `summary`, `removed`, and `feed` metadata.
+  A holiday closes the calendar for that date when `active` is true and
+  `removed` is absent or false. A calendar without holidays returns `{}`.
+
 ## Rebuild retained packages
 
 Run `node historical-source/rebuild.mjs <output-directory>` from a Git clone

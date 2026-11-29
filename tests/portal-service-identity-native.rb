@@ -30,6 +30,39 @@ begin
     assert.call(machine.group_ids_access_map.empty? && machine.password.blank? && !machine.permissions?('admin'), 'Machine received unapproved human authority')
     assert.call(tokens.all? { |purpose, token| token.reload.user_id == machine.id && token.token == secrets[purpose] }, 'Binding rotated values or changed token identity')
     guard.verify_startup!(receipt, secrets: secrets)
+
+    business_hours = {
+      'mon' => { 'active' => true, 'timeframes' => [['09:00', '12:00'], ['13:00', '23:59']] },
+      'sun' => { 'active' => false, 'timeframes' => [['09:00', '17:00']] }
+    }
+    public_holidays = { '2027-01-01' => { 'active' => true, 'summary' => 'Example holiday' } }
+    calendars = [public_holidays, {}].each_with_index.map do |holidays, index|
+      Calendar.create!(
+        name: "Service catalog #{suffix} #{index}",
+        timezone: 'America/New_York',
+        default: false,
+        business_hours: business_hours,
+        public_holidays: holidays,
+        created_by_id: 1,
+        updated_by_id: 1
+      )
+    end
+    http = ActionDispatch::Integration::Session.new(Rails.application)
+    http.host!('localhost')
+    catalog_path = '/api/v1/wasalx/service/catalog'
+    runtime_headers = { 'Authorization' => "Token token=#{secrets.fetch('runtime')}" }
+    http.get(catalog_path, headers: runtime_headers)
+    assert.call(http.response.status == 200, 'Runtime service could not read calendar catalog')
+    entries = JSON.parse(http.response.body).fetch('calendars').index_by { |entry| entry.fetch('id') }
+    calendars.zip([public_holidays, {}]).each do |calendar, holidays|
+      entry = entries.fetch(calendar.id)
+      assert.call(entry.fetch('business_hours') == business_hours, 'Catalog changed stored business hours')
+      assert.call(entry.fetch('public_holidays') == holidays, 'Catalog changed stored public holidays')
+    end
+    assert.call(!machine.permissions?('admin.calendar'), 'Runtime service received calendar administration')
+    http.get(catalog_path, headers: { 'Authorization' => "Token token=#{secrets.fetch('privacy')}" })
+    assert.call(http.response.status == 403, 'Privacy service could read calendar catalog')
+
     before = [User.count, receipt, tokens.transform_values { |token| token.reload.attributes }]
     begin
       guard.provision_fresh!(owner: owner, subject: subject, email: owner.email, secrets: secrets)
@@ -84,7 +117,8 @@ begin
     rescue guard::Conflict
     end
     puts JSON.generate({ fixture: 'fresh-service-identity', owner_projected: true, no_native_browser: true,
-      machine_separate: true, grant_saved: true, durable_recovery: true, cancellation_fenced: true, revoked_denied: true })
+      machine_separate: true, calendar_catalog: true, grant_saved: true, durable_recovery: true,
+      cancellation_fenced: true, revoked_denied: true })
     raise ActiveRecord::Rollback
   end
 ensure
