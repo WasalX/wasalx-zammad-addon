@@ -644,8 +644,9 @@ describe('WasalX native navigation registration', () => {
   test.each(zammadVersions)(
     'registers an authenticated agent Groups route in Zammad %s navigation',
     async (_, field, value) => {
-      const { default: routes }: { default: NavigationRoute[] } =
-        await import(routeModule)
+      const { default: routes }: { default: NavigationRoute[] } = await import(
+        routeModule
+      )
       const navigation = routes.filter((route) => route.meta?.[field] === value)
       expect(navigation).toContainEqual(
         expect.objectContaining({

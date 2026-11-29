@@ -100,7 +100,10 @@ export default defineConfig({
         find: '#shared/graphql/types.ts',
         replacement: local('./stubs/graphql-types.ts'),
       },
-      { find: '#shared/utils/files.ts', replacement: local('./stubs/files.ts') },
+      {
+        find: '#shared/utils/files.ts',
+        replacement: local('./stubs/files.ts'),
+      },
       { find: 'vue-router', replacement: local('./stubs/vue-router.ts') },
     ],
   },
