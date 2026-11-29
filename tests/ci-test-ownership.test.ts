@@ -162,10 +162,11 @@ test('copyright guard rejects an unapproved source header', (t) => {
   t.after(() => rmSync(directory, { recursive: true }))
   const guard = join(repository, 'scripts/check-copyright-headers.mjs')
   const file = 'copyright-fixture.mjs'
+  const approved = 'Copyright (c) 2026 WasalX'
   git(directory, 'init', '--quiet')
   writeFileSync(
     join(directory, file),
-    '// Copyright (c) 2026 WasalX\n<!-- Copyright (c) 2026 WasalX --!>\n',
+    `// ${approved}\n<!-- ${approved} --!>\n`,
   )
   git(directory, 'add', '--', file)
   const options = {
