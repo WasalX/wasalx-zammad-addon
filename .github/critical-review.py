@@ -144,14 +144,21 @@ def pr_snapshot(endpoint, number):
         or not 0 <= count <= 3000
     ):
         raise ValueError(f"PR #{number} has no complete changed-file snapshot")
-    return commit_sha(pr["head"]["sha"]), pr["base"]["ref"], commit_sha(pr["base"]["sha"]), count
+    return (
+        commit_sha(pr["head"]["sha"]),
+        pr["base"]["ref"],
+        commit_sha(pr["base"]["sha"]),
+        count,
+    )
 
 
 def changed_paths(endpoint, number, head, branch):
     snapshot = pr_snapshot(endpoint, number)
     live_head, live_branch, _, count = snapshot
     if live_head != head or live_branch != branch:
-        raise ValueError(f"PR #{number} no longer matches the event's head or target branch")
+        raise ValueError(
+            f"PR #{number} no longer matches the event's head or target branch"
+        )
     pages = github("--paginate", "--slurp", f"{endpoint}/files?per_page=100")
     files = [file for page in pages for file in page]
     paths = {file["filename"] for file in files}

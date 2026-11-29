@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-test('ci-gate requires the configured reviewer GO for risk paths', async (t) => {
+test('ci-gate requires a reviewer GO for risk paths', async (t) => {
   const root = new URL('../', import.meta.url)
   const read = (file: string) => readFileSync(new URL(file, root), 'utf8')
   const ruby = `
@@ -110,7 +110,8 @@ test('ci-gate requires the configured reviewer GO for risk paths', async (t) => 
           [`${repo}/issues/1/comments?per_page=100`]: [comments],
         }),
       )
-      const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+      const args = ['-e', '-o', 'pipefail', '-c', step.run]
+      const result = spawnSync('bash', args, {
         encoding: 'utf8',
         env: {
           ...process.env,
@@ -127,7 +128,8 @@ test('ci-gate requires the configured reviewer GO for risk paths', async (t) => 
         },
       })
       assert.ifError(result.error)
-      assert.equal(result.status, failure ? 1 : 0, result.stdout + result.stderr)
+      const expected = failure ? 1 : 0
+      assert.equal(result.status, expected, result.stdout + result.stderr)
       if (failure) {
         assert.match(result.stderr, failure)
       } else if (comments.length) {
