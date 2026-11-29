@@ -6,8 +6,11 @@ import vue from '@vitejs/plugin-vue'
 import { normalizePath } from 'vite'
 import { defineConfig } from 'vitest/config'
 
-const local = (relativePath: string) => normalizePath(fileURLToPath(new URL(relativePath, import.meta.url)))
-const sidebar = local('../../zammad-package/app/frontend/apps/desktop/pages/ticket/components/TicketSidebar/TicketSidebarWasalx/TicketSidebarWasalx.vue')
+const local = (relativePath: string) =>
+  normalizePath(fileURLToPath(new URL(relativePath, import.meta.url)))
+const sidebar = local(
+  '../../zammad-package/app/frontend/apps/desktop/pages/ticket/components/TicketSidebar/TicketSidebarWasalx/TicketSidebarWasalx.vue',
+)
 const sidebarTypes = local('./stubs/sidebar-types.ts')
 
 export default defineConfig({
@@ -45,15 +48,58 @@ export default defineConfig({
         find: '#desktop/pages/ticket/types/sidebar.ts',
         replacement: local('./stubs/sidebar-types.ts'),
       },
-      { find: '#desktop/components/layout/LayoutContent.vue', replacement: local('./stubs/LayoutContent.vue') },
-      { find: '#desktop/components/CommonButton/CommonButton.vue', replacement: local('./stubs/CommonButton.vue') },
-      { find: '#desktop/components/CommonLoader/CommonLoader.vue', replacement: local('./stubs/CommonLoader.vue') },
-      { find: '#mobile/components/CommonLoader/CommonLoader.vue', replacement: local('./stubs/CommonLoader.vue') },
-      { find: '#shared/components/WasalxTicketOperations/WasalxTicketOperations.vue', replacement: local('../../zammad-package/app/frontend/shared/components/WasalxTicketOperations/WasalxTicketOperations.vue') },
-      { find: '#shared/components/WasalxTicketOperations/useWasalxTicketOperations.ts', replacement: local('../../zammad-package/app/frontend/shared/components/WasalxTicketOperations/useWasalxTicketOperations.ts') },
-      { find: '#shared/entities/ticket-article/action/wasalxReplyPreview.ts', replacement: local('../../zammad-package/app/frontend/shared/entities/ticket-article/action/wasalxReplyPreview.ts') },
-      { find: '#mobile/pages/ticket/composable/useTicketInformation.ts', replacement: local('./stubs/useTicketInformation.ts') },
-      { find: '#shared/graphql/types.ts', replacement: local('./stubs/graphql-types.ts') },
+      {
+        find: '#desktop/components/layout/LayoutContent.vue',
+        replacement: local('./stubs/LayoutContent.vue'),
+      },
+      {
+        find: '#desktop/components/CommonButton/CommonButton.vue',
+        replacement: local('./stubs/CommonButton.vue'),
+      },
+      {
+        find: '#desktop/components/CommonLoader/CommonLoader.vue',
+        replacement: local('./stubs/CommonLoader.vue'),
+      },
+      {
+        find: '#mobile/components/CommonLoader/CommonLoader.vue',
+        replacement: local('./stubs/CommonLoader.vue'),
+      },
+      {
+        find: '#shared/components/WasalxTicketOperations/WasalxTicketOperations.vue',
+        replacement: local(
+          '../../zammad-package/app/frontend/shared/components/WasalxTicketOperations/WasalxTicketOperations.vue',
+        ),
+      },
+      {
+        find: '#shared/components/WasalxTicketOperations/useWasalxTicketOperations.ts',
+        replacement: local(
+          '../../zammad-package/app/frontend/shared/components/WasalxTicketOperations/useWasalxTicketOperations.ts',
+        ),
+      },
+      {
+        find: '#shared/composables/useForceDesktop.ts',
+        replacement: local('./stubs/useForceDesktop.ts'),
+      },
+      {
+        find: '#shared/entities/ticket-article/action/wasalxReplyPreview.ts',
+        replacement: local(
+          '../../zammad-package/app/frontend/shared/entities/ticket-article/action/wasalxReplyPreview.ts',
+        ),
+      },
+      {
+        find: '#shared/wasalx/accessibility.ts',
+        replacement: local(
+          '../../zammad-package/app/frontend/shared/wasalx/accessibility.ts',
+        ),
+      },
+      {
+        find: '#mobile/pages/ticket/composable/useTicketInformation.ts',
+        replacement: local('./stubs/useTicketInformation.ts'),
+      },
+      {
+        find: '#shared/graphql/types.ts',
+        replacement: local('./stubs/graphql-types.ts'),
+      },
       { find: '#shared/utils/files.ts', replacement: local('./stubs/files.ts') },
       { find: 'vue-router', replacement: local('./stubs/vue-router.ts') },
     ],
@@ -61,7 +107,12 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
-    include: ['TicketSidebarWasalx.test.ts', 'WasalxGroups.test.ts', 'WasalxArticlePlugin.test.ts', 'NativeAccessibility.test.ts'],
+    include: [
+      'TicketSidebarWasalx.test.ts',
+      'WasalxGroups.test.ts',
+      'WasalxArticlePlugin.test.ts',
+      'NativeAccessibility.test.ts',
+    ],
     setupFiles: [local('./setup.ts')],
   },
 })

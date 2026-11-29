@@ -22,6 +22,7 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
     step.if,
     "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
   )
+  assert.equal(step.shell, 'bash')
   assert.equal(step['continue-on-error'], undefined)
 
   const directory = mkdtempSync(join(tmpdir(), 'critical-review-'))
@@ -35,7 +36,9 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       'set -euo pipefail',
       'test "$1" = api',
       'shift',
-      'if [[ "${2:-}" == --jq ]]; then',
+      'if [[ "$1" == graphql ]]; then',
+      '  jq -e .graphql "$REVIEW_FIXTURE"',
+      'elif [[ "${2:-}" == --jq ]]; then',
       '  jq -e --arg key "$1" \'.[$key]\' "$REVIEW_FIXTURE" | jq -r "$3"',
       'else',
       '  jq -er --arg key "${!#}" \'.[$key]\' "$REVIEW_FIXTURE"',
@@ -56,7 +59,26 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
     head: { sha: head },
     base: { ref: 'main', sha: base },
   }
-  writeFileSync(eventPath, JSON.stringify({ pull_request: pr }))
+  const queueRef = `refs/heads/gh-readonly-queue/main/pr-1-${head}`
+  const mergeGroup = {
+    base_ref: 'refs/heads/main',
+    base_sha: base,
+    head_ref: queueRef,
+    head_sha: candidate,
+  }
+  const queueEntry = {
+    data: {
+      repository: {
+        pullRequest: {
+          headRefOid: head,
+          mergeQueueEntry: {
+            baseCommit: { oid: base },
+            headCommit: { oid: candidate },
+          },
+        },
+      },
+    },
+  }
 
   const policyPath = '.github/critical-paths.json'
   const scriptPath = '.github/critical-review.py'
@@ -91,14 +113,53 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       [],
       missing,
     ],
+    [
+      'tracked package change without a GO',
+      'build/zammad/wasalx-0.5.36.zpm',
+      [],
+      missing,
+    ],
+    [
+      'compatibility metadata change without a GO',
+      'zammad-package/compatibility-artifacts.json',
+      [],
+      missing,
+    ],
+    [
+      'historical source change without a GO',
+      'historical-source/0.5.36/config/routes/wasalx.rb',
+      [],
+      missing,
+    ],
+    ['workspace change without a GO', 'pnpm-workspace.yaml', [], missing],
+    [
+      'queued package source without a GO',
+      packageSource,
+      [],
+      missing,
+      'merge_group',
+    ],
+    [
+      'queued package source with a GO on the PR head',
+      packageSource,
+      [go],
+      undefined,
+      'merge_group',
+    ],
     ['docs-only change without a GO', 'README.md', []],
   ] as const
-  for (const [name, filename, comments, failure] of cases) {
+  for (const [name, path, comments, failure, event = 'pull_request'] of cases) {
     await t.test(name, () => {
-      const files = [[{ filename, status: 'modified' }]]
+      const queued = event === 'merge_group'
+      const eventPayload = queued
+        ? { merge_group: mergeGroup }
+        : { pull_request: pr }
+      writeFileSync(eventPath, JSON.stringify(eventPayload))
+      const files = [[{ filename: path, status: 'modified' }]]
       writeFileSync(
         fixture,
         JSON.stringify({
+          graphql: queueEntry,
           [`${repo}/contents/.github?ref=${base}`]: [
             { name: 'critical-paths.json', type: 'file' },
             { name: 'critical-review.py', type: 'file' },
@@ -111,7 +172,7 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
         }),
       )
       const args = ['-e', '-o', 'pipefail', '-c', step.run]
-      const result = spawnSync('bash', args, {
+      const result = spawnSync(step.shell, args, {
         encoding: 'utf8',
         env: {
           ...process.env,
@@ -120,10 +181,10 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
           REVIEW_FIXTURE: fixture,
           REVIEW_BASE: base,
           RUNNER_TEMP: directory,
-          GITHUB_EVENT_NAME: 'pull_request',
+          GITHUB_EVENT_NAME: event,
           GITHUB_EVENT_PATH: eventPath,
           GITHUB_REPOSITORY: repository,
-          GITHUB_REF: 'refs/pull/1/merge',
+          GITHUB_REF: queued ? queueRef : 'refs/pull/1/merge',
           GITHUB_SHA: candidate,
         },
       })
