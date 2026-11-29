@@ -84,8 +84,8 @@ jobs:
           fi
           version=$(ruby -e 'print RUBY_VERSION')
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-      - name: Test the PR opener rule
-        run: node --test tests/ci-pr-opener.test.ts
+      - name: Test the PR opener and critical review rules
+        run: node --test tests/ci-pr-opener.test.ts tests/ci-critical-review.test.ts
       - name: Fetch platform test contracts
         run: |
           # The package suite uses platform-owned contract inputs.
@@ -181,7 +181,9 @@ jobs:
     needs: [checks, dependency-review]
     runs-on: ubuntu-slim
     timeout-minutes: 1
-    permissions: {}
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Require checks and applicable dependency review
         env:
@@ -194,3 +196,31 @@ jobs:
           esac
           echo "Unexpected CI results for $EVENT: checks=$CHECKS, dependency-review=$REVIEW" >&2
           exit 1
+      - name: Require the critical-path review verdict
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          [[ "$REVIEW_BASE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          review_files() {
+            timeout --kill-after=1s 20s gh api "repos/$GITHUB_REPOSITORY/contents/.github?ref=$1" --jq '
+              [.[] | select(.name == "critical-paths.json" or .name == "critical-review.py") |
+                (.type + ":" + .name)] | sort | join(" ")'
+          }
+          expected='file:critical-paths.json file:critical-review.py'
+          base_files=$(review_files "$REVIEW_BASE")
+          if [[ -z "$base_files" ]]; then
+            # Verify the slim runner before the first installation makes the verifier active.
+            python3 --version
+            candidate_files=$(review_files "$GITHUB_SHA")
+            test "$candidate_files" = "$expected"
+            echo 'Critical-path policy installation requires manual workflow review.'
+          else
+            test "$base_files" = "$expected"
+            script="$RUNNER_TEMP/critical-review.py"
+            timeout --kill-after=1s 20s gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/.github/critical-review.py?ref=$REVIEW_BASE" > "$script"
+            python3 -I -B "$script"
+          fi
