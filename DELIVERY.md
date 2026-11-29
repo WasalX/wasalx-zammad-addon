@@ -4,6 +4,8 @@ Follows engineering standard v1.20.
 
 Follow the [shared WasalX merge rules](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#branching-and-merging) for add-on pull requests.
 
+On pull requests and merge groups, `ci-gate` reads the verifier and [risk paths](.github/critical-paths.json) from the base commit. A reviewer posts `VERDICT: GO <sha>` or `VERDICT: NO_GO <sha>` with the full reviewed PR head SHA. After a GO, rerun the failed `ci-gate` job to read the new comment. Changes to workflow files, including the first installation of this gate, require the manual head-verdict check described in the shared merge rules.
+
 ## Source checks
 
 The `checks` job runs the [source hooks](.pre-commit-config.yaml) for added and modified source files. Prettier checks JavaScript, TypeScript, Vue, and CSS. Oxlint lints JavaScript, TypeScript, and Vue. Stylelint lints standalone CSS and Vue style blocks. Ruff formats and lints Python with the same pinned hooks and default rules as the platform. RuboCop checks the Ruby Layout, Lint, and Security departments. The source hooks exclude historical snapshots, package artifacts, the upstream Zammad fixtures listed in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES), and the source-style proof fixtures. CI proves each hook accepts a good fixture and rejects a bad one. The advisory `source-style-report` job reports how many existing files each hook flags on PRs. The required `ci-gate` depends on the checks and dependency review jobs.

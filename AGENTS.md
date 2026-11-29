@@ -15,11 +15,12 @@
 ## Risk paths
 
 Only these need the independent [risk-path review](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#branching-and-merging) because mistakes can be irreversible, silent, or public.
+The [CI risk-path list](.github/critical-paths.json) maps these classes to files.
 
 - **Migrations, deletion, and retention** include `zammad-package/db/addon/wasalx/` and privacy, upload cleanup, and expiry code.
 - **Sign-in, authorization, tenant isolation, and secrets** include session, membership, service identity, delegation, and credential handling, plus routes, API controllers, and UI that change who can see personal data.
 - **Outbound safety** includes message and mail routing, delivery, and TLS safeguards in `zammad-package/`.
-- **Merge gates** include `.github/workflows/`, `.pre-commit-config.yaml`, `.rubocop.yml`, `scripts/check-source-style.py`, `tests/fixtures/source-style/`, the `prettier` and `stylelint` configuration blocks, and the `scripts` block of any `package.json`. This includes any Prettier, Oxlint, Ruff, Stylelint, or RuboCop config or ignore file.
+- **Merge gates** include workflows, the review verifier and policy, source and test gates and their fixtures, and formatter and linter configuration. Every change to `package.json` requires review because it contains source-gate settings.
 - **Production configuration and deploys** include `infra/docker/full/zammad/`, `scripts/build-zammad-package.mjs`, and `zammad-package/package-source.json`.
 
 Docs, design, UI that does not change data exposure, tests, dependency bumps, lock files, and refactors outside these areas need no independent review.

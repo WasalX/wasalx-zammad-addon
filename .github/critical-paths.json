@@ -1,0 +1,82 @@
+{
+  "reviewerAccountIds": [357558349],
+  "classes": {
+    "migrations-deletion-and-retention": [
+      "zammad-package/app/jobs/*upload*cleanup*.rb",
+      "zammad-package/config/initializers/*privacy*.rb",
+      "zammad-package/db/addon/wasalx/**",
+      "zammad-package/lib/wasalx/*privacy*.rb",
+      "zammad-package/lib/wasalx/*upload*.rb"
+    ],
+    "authorization-tenant-isolation-and-secrets": [
+      "zammad-package/app/controllers/api/**",
+      "zammad-package/app/frontend/**/AvatarMenu/plugins/wasalx-mobile*.ts",
+      "zammad-package/app/frontend/**/pages/ticket/**/plugins/wasalx.ts",
+      "zammad-package/app/frontend/**/routes.ts",
+      "zammad-package/app/frontend/**/wasalx-groups/composerRecovery.ts",
+      "zammad-package/app/models/wasalx_admin_operation.rb",
+      "zammad-package/app/models/wasalx_membership.rb",
+      "zammad-package/config/routes/**",
+      "zammad-package/lib/wasalx/*credential*.rb",
+      "zammad-package/lib/wasalx/*identity*.rb",
+      "zammad-package/lib/wasalx/*membership*.rb",
+      "zammad-package/lib/wasalx/*session*.rb",
+      "zammad-package/lib/wasalx/client.rb",
+      "zammad-package/lib/wasalx/group_workspace.rb",
+      "zammad-package/lib/wasalx/native_identifiers.rb",
+      "zammad-package/lib/wasalx/portal_delegation.rb",
+      "zammad-package/lib/wasalx/portal_groups.rb",
+      "zammad-package/lib/wasalx/portal_team_administration.rb"
+    ],
+    "outbound-safety": [
+      "zammad-package/app/frontend/**/useWasalxTicketOperations.ts",
+      "zammad-package/app/frontend/**/wasalx-groups/views/WasalxGroups.vue",
+      "zammad-package/app/frontend/shared/entities/ticket-article/action/**",
+      "zammad-package/app/jobs/*.rb",
+      "zammad-package/app/models/ticket/**",
+      "zammad-package/app/models/wasalx/**",
+      "zammad-package/app/models/wasalx_routing_configuration.rb",
+      "zammad-package/app/models/wasalx_ticket_operation.rb",
+      "zammad-package/app/services/service/ticket/**",
+      "zammad-package/config/initializers/*mail*.rb",
+      "zammad-package/lib/validations/**",
+      "zammad-package/lib/wasalx/*mail*.rb",
+      "zammad-package/lib/wasalx/*tls*.rb",
+      "zammad-package/lib/wasalx/reply_preview.rb",
+      "zammad-package/lib/wasalx/routing_configuration.rb"
+    ],
+    "merge-gates": [
+      ".github/critical-paths.json",
+      ".github/critical-review.py",
+      ".github/workflows/**",
+      ".pre-commit-config.yaml",
+      "**/.oxlint*",
+      "**/.prettier*",
+      "**/.rubocop*",
+      "**/.ruff*",
+      "**/.stylelint*",
+      "**/oxlint.config.*",
+      "**/package.json",
+      "**/prettier.config.*",
+      "**/pyproject.toml",
+      "**/ruff.toml",
+      "**/stylelint.config.*",
+      "scripts/check-copyright-headers.mjs",
+      "scripts/check-source-style.py",
+      "scripts/copyright-headers.json",
+      "tests/ci-critical-review.test.ts",
+      "tests/ci-pr-opener.test.ts",
+      "tests/ci-test-ownership.test.ts",
+      "tests/fixtures/source-style/**"
+    ],
+    "production-configuration-and-deploys": [
+      "infra/docker/full/zammad/**",
+      "scripts/build-zammad-package.mjs",
+      "zammad-package/config/initializers/wasalx.rb",
+      "zammad-package/lib/wasalx/bootstrap_settings.rb",
+      "zammad-package/lib/wasalx/installed_package.rb",
+      "zammad-package/package-source.json",
+      "zammad-package/wasalx.szpm"
+    ]
+  }
+}
