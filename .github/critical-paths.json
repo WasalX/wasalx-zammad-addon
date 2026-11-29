@@ -61,6 +61,7 @@
       "**/pyproject.toml",
       "**/ruff.toml",
       "**/stylelint.config.*",
+      "pnpm-workspace.yaml",
       "scripts/check-copyright-headers.mjs",
       "scripts/check-source-style.py",
       "scripts/copyright-headers.json",
@@ -70,9 +71,12 @@
       "tests/fixtures/source-style/**"
     ],
     "production-configuration-and-deploys": [
+      "build/zammad/*.zpm",
+      "historical-source/**",
       "infra/docker/full/zammad/**",
       "scripts/build-zammad-package.mjs",
       "zammad-package/config/initializers/wasalx.rb",
+      "zammad-package/compatibility-artifacts.json",
       "zammad-package/lib/wasalx/bootstrap_settings.rb",
       "zammad-package/lib/wasalx/installed_package.rb",
       "zammad-package/package-source.json",

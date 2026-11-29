@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 WasalX
-import { readFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
 
 import { createNode, type FormKitNode } from '@formkit/core'
 import * as defaultRules from '@formkit/rules'
@@ -617,27 +624,78 @@ describe('WasalX template dialog', () => {
 
 describe('WasalX native navigation registration', () => {
   const frontend = `${process.cwd()}/../../zammad-package/app/frontend`
+  const routeModule = `${frontend}/apps/desktop/pages/wasalx-groups/routes.ts`
+  const menuModule = `${frontend}/apps/desktop/components/layout/LayoutSidebar/LeftSidebar/AvatarMenu/plugins/wasalx-mobile.ts`
 
   test('registers the agent Groups link on both supported desktop versions', () => {
-    const routes = readFileSync(
-      `${frontend}/apps/desktop/pages/wasalx-groups/routes.ts`,
-      'utf8',
-    )
+    const routes = readFileSync(routeModule, 'utf8')
     expect(routes).toMatch(/mainNavigation: true/u)
     expect(routes).toMatch(/level: 1/u)
     expect(routes).toMatch(/requiredPermission: \['ticket\.agent'\]/u)
   })
 
+  const zammadVersions = [
+    ['7.1.3', 'level', 1],
+    ['7.2.3', 'mainNavigation', true],
+  ] as const
+
+  type NavigationRoute = { meta?: Record<string, unknown> }
+
+  test.each(zammadVersions)(
+    'registers an authenticated agent Groups route in Zammad %s navigation',
+    async (_, field, value) => {
+      const { default: routes }: { default: NavigationRoute[] } = await import(
+        routeModule
+      )
+      const navigation = routes.filter((route) => route.meta?.[field] === value)
+      expect(navigation).toContainEqual(
+        expect.objectContaining({
+          path: '/wasalx/groups',
+          meta: expect.objectContaining({
+            requiresAuth: true,
+            requiredPermission: ['ticket.agent'],
+          }),
+        }),
+      )
+    },
+  )
+
   test('keeps a mobile switch fallback when the native menu item is unavailable', () => {
-    const menu = readFileSync(
-      `${frontend}/apps/desktop/components/layout/LayoutSidebar/LeftSidebar/AvatarMenu/plugins/wasalx-mobile.ts`,
-      'utf8',
-    )
+    const menu = readFileSync(menuModule, 'utf8')
     expect(menu).toMatch(
       /import\.meta\.glob<AvatarMenuPlugin>\('\.\/continue-to-mobile\.ts'/u,
     )
     expect(menu).toMatch(
       /show: \(\) => !nativeMobileItem \|\| !\(nativeMobileItem\.show\?\.\(\) \?\? true\)/u,
     )
+  })
+
+  test('shows the fallback if Zammad provides no native mobile switch', async () => {
+    const { default: menu } = await import(menuModule)
+    expect(menu.permission).toBe('ticket.agent')
+    expect(menu.show?.()).toBe(true)
+  })
+
+  test('suppresses the fallback only while the native mobile switch is visible', async () => {
+    const directory = mkdtempSync(join(process.cwd(), 'wasalx-avatar-'))
+    try {
+      // Vite discovers the native plugin as a sibling in an installed package.
+      const installedMenu = join(directory, 'wasalx-mobile.ts')
+      const nativeMenu = join(directory, 'continue-to-mobile.ts')
+      copyFileSync(menuModule, installedMenu)
+      writeFileSync(nativeMenu, 'export default {}\n')
+
+      const { default: menu } = await import(installedMenu)
+      const { default: native }: { default: { show?: () => boolean } } =
+        await import(nativeMenu)
+
+      expect(menu.show?.()).toBe(false)
+      native.show = () => false
+      expect(menu.show?.()).toBe(true)
+      native.show = () => true
+      expect(menu.show?.()).toBe(false)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
   })
 })
