@@ -614,3 +614,30 @@ describe('WasalX template dialog', () => {
     },
   )
 })
+
+describe('WasalX native navigation registration', () => {
+  const frontend = `${process.cwd()}/../../zammad-package/app/frontend`
+
+  test('registers the agent Groups link on both supported desktop versions', () => {
+    const routes = readFileSync(
+      `${frontend}/apps/desktop/pages/wasalx-groups/routes.ts`,
+      'utf8',
+    )
+    expect(routes).toMatch(/mainNavigation: true/u)
+    expect(routes).toMatch(/level: 1/u)
+    expect(routes).toMatch(/requiredPermission: \['ticket\.agent'\]/u)
+  })
+
+  test('keeps a mobile switch fallback when the native menu item is unavailable', () => {
+    const menu = readFileSync(
+      `${frontend}/apps/desktop/components/layout/LayoutSidebar/LeftSidebar/AvatarMenu/plugins/wasalx-mobile.ts`,
+      'utf8',
+    )
+    expect(menu).toMatch(
+      /import\.meta\.glob<AvatarMenuPlugin>\('\.\/continue-to-mobile\.ts'/u,
+    )
+    expect(menu).toMatch(
+      /show: \(\) => !nativeMobileItem \|\| !\(nativeMobileItem\.show\?\.\(\) \?\? true\)/u,
+    )
+  })
+})

@@ -17,6 +17,7 @@ const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       requiredPermission: ['ticket.agent'],
       level: 1,
+      mainNavigation: true,
       order: 70,
       pageKey: 'wasalx-groups',
       permanentItem: true,
