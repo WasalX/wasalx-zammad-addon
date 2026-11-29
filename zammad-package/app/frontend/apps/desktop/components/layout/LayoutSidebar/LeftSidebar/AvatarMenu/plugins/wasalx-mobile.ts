@@ -4,7 +4,10 @@ import { useForceDesktop } from '#shared/composables/useForceDesktop.ts'
 import type { AvatarMenuPlugin } from './index.ts'
 
 const [nativeMobileItem] = Object.values(
-  import.meta.glob<AvatarMenuPlugin>('./continue-to-mobile.ts', { eager: true, import: 'default' }),
+  import.meta.glob<AvatarMenuPlugin>('./continue-to-mobile.ts', {
+    eager: true,
+    import: 'default',
+  }),
 )
 
 export default <AvatarMenuPlugin>{
