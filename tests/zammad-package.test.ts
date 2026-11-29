@@ -430,6 +430,7 @@ test("supported frontend plugin surfaces provide a premium, recoverable WasalX a
   assert.match(groupRoutes, /path: '\/wasalx\/groups'/);
   assert.match(groupRoutes, /requiredPermission: \['ticket\.agent'\]/);
   assert.match(groupRoutes, /level: 1/);
+  assert.match(groupRoutes, /mainNavigation: true/);
   assert.match(groupWorkspace, /My Groups/);
   assert.match(groupWorkspace, /My Team/);
   assert.match(groupWorkspace, /All Accessible/);
@@ -783,6 +784,10 @@ test("mobile ticket operations and reciprocal navigation use native package seam
     assert.ok(menu.includes(`window.location.assign('${target}')`));
     assert.match(menu, /permission: 'ticket\.agent'/);
     assert.doesNotMatch(menu, /localStorage\.clear|fetch\(/);
+    if (name === "wasalx-mobile") {
+      assert.match(menu, /import\.meta\.glob<AvatarMenuPlugin>\('\.\/continue-to-mobile\.ts'/);
+      assert.match(menu, /show: \(\) => !nativeMobileItem \|\| !\(nativeMobileItem\.show\?\.\(\) \?\? true\)/);
+    }
   }
 });
 
