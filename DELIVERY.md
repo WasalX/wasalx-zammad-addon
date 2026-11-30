@@ -6,7 +6,7 @@ Follow the [shared WasalX merge rules](https://github.com/WasalX/wasalx-platform
 
 On pull requests and merge groups, `ci-gate` reads the verifier and [risk paths](.github/critical-paths.json) from the base commit. A reviewer posts `VERDICT: GO <sha>` or `VERDICT: NO_GO <sha>` with the full reviewed PR head SHA. After a GO, rerun the failed `ci-gate` job to read the new comment. Changes to workflow files, including the first installation of this gate, require the manual head-verdict check described in the shared merge rules.
 
-The `checks` job exercises the checked-in verifier through the gate step using fixture responses for pull requests and merge groups.
+The `checks` job exercises the checked-in verifier through the gate step using fixture responses for pull requests and merge groups. It compares the add-on verifier's Python syntax tree with the platform copy at the commit pinned in the [CI workflow](.github/workflows/ci.yml). Formatting differences pass. Update the verifier and pin together in a reviewed PR when platform logic changes.
 
 ## Source checks
 
