@@ -1,32 +1,48 @@
-/* SPDX-License-Identifier: AGPL-3.0-only */
-/* Copyright (c) 2026 WasalX */
-/* Match native roles and attributes, not utility classes; the native build also removes test ID attributes. */
-/* Remove each override in the Zammad bump that carries the upstream theme fix (issue #42). */
-/* Colours are Zammad 7.1.3 theme tokens; fallbacks repeat their values because Tailwind omits unused theme variables. */
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (c) 2026 WasalX
+ *
+ * Match native roles and attributes, not utility classes; the native build also removes test ID attributes.
+ * Remove each override in the Zammad bump that carries the upstream theme fix (issue #42).
+ * Package-owned colours, at least 4.5:1 on the Zammad 7.1.3 surfaces they sit on (green-300 light, green-900 dark, blue-800 both).
+ */
+:root {
+  --wasalx-native-success-text: #0c6300;
+  --wasalx-native-primary-text: #000;
+}
+
+[data-theme='dark'] {
+  --wasalx-native-success-text: #bbe0cb;
+}
+
 /* Native CLOSED state chip: Zammad's success badge text (green-500) is 2:1 on its light surface. */
-[role='group']:has(> svg[role='status'] > use[href='#icon-check-circle-outline']) {
-  color: var(--color-green-700, #0c6300);
-}
-
-[data-theme='dark'] [role='group']:has(> svg[role='status'] > use[href='#icon-check-circle-outline']) {
-  color: var(--color-green-300, #bbe0cb);
-}
-
-@media (forced-colors: active) {
-  [role='group']:has(> svg[role='status'] > use[href='#icon-check-circle-outline']),
-  [data-theme='dark'] [role='group']:has(> svg[role='status'] > use[href='#icon-check-circle-outline']) {
-    color: CanvasText;
-    background-color: Canvas;
-  }
+[role='group']:has(
+  > svg[role='status'] > use[href='#icon-check-circle-outline']
+) {
+  color: var(--wasalx-native-success-text);
 }
 
 /* Native OpenID login button: white text on Zammad's primary blue is 2.9:1. Icon-only linked-account buttons have no text span. */
-form[role='form'][method='post']:is([action='/auth/openid_connect'], [action^='/auth/openid_connect?']) > button[type='submit']:has(> span) {
-  color: var(--color-black, #000);
+form[role='form'][method='post']:is(
+    [action='/auth/openid_connect'],
+    [action^='/auth/openid_connect?']
+  )
+  > button[type='submit']:has(> span) {
+  color: var(--wasalx-native-primary-text);
 }
 
 @media (forced-colors: active) {
-  form[role='form'][method='post']:is([action='/auth/openid_connect'], [action^='/auth/openid_connect?']) > button[type='submit']:has(> span) {
-    color: ButtonText;
+  [role='group']:has(
+    > svg[role='status'] > use[href='#icon-check-circle-outline']
+  ) {
+    color: canvastext;
+    background-color: canvas;
+  }
+
+  form[role='form'][method='post']:is(
+      [action='/auth/openid_connect'],
+      [action^='/auth/openid_connect?']
+    )
+    > button[type='submit']:has(> span) {
+    color: buttontext;
   }
 }
