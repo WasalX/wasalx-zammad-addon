@@ -47,7 +47,7 @@ const channels = (colour: string) => {
     return value.match(/\d+/gu)!.slice(0, 3).map(Number)
   const hex =
     value.length < 7
-      ? [...value.slice(1, 4)].map((digit) => digit + digit)
+      ? Array.from(value.slice(1, 4), (digit) => digit + digit)
       : value.slice(1, 7).match(/../gu)!
   return hex.map((pair) => parseInt(pair, 16))
 }
