@@ -482,7 +482,6 @@ describe('native desktop/mobile accessibility overlay', () => {
       const buttons = desktop.findAll('button').map(({ element }) => element)
       expect(buttons).toHaveLength(providers.length)
       const targets = [closed.element, ...buttons]
-      closed.element.removeAttribute('role')
 
       document.documentElement.setAttribute('data-theme', theme)
       const overlayStyle = overlay()
