@@ -1,0 +1,84 @@
+name: Source style baseline audit
+
+on:
+  push:
+    branches: [ci/233-source-style-audit]
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    name: Source style / ${{ matrix.group }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [addon]
+    env:
+      PRE_COMMIT_VERSION: '4.6.2'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Install the pinned workspace dependencies
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+      - name: Generate a patch with the existing formatters
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/baseline"
+          mkdir -p "$out"
+          git rev-parse HEAD HEAD^ HEAD^{tree} > "$out/identity.txt"
+          cfg="$RUNNER_TEMP/format-config.yaml"
+          sed -e 's/pnpm run format:check/pnpm run format/' \
+              -e 's/^          - --dry-run$/          - --replace/' \
+              -e '/^          - --set-exit-if-changed$/d' \
+              -e '/^        args: \[--check\]$/d' \
+              -e "s/args: \[--diff, --indent, '2'\]/args: [--write, --indent, '2']/" \
+              .pre-commit-config.yaml > "$cfg"
+          pc=(pipx run --python python3 --spec "pre-commit==$PRE_COMMIT_VERSION" pre-commit run --color never)
+          capture() {
+            local label=$1 status=0
+            shift
+            "$@" > "$out/$label.txt" 2>&1 || status=$?
+            printf '%s\t%s\n' "$label" "$status" | tee -a "$out/status.tsv"
+            if (( status > 1 )); then
+              cat "$out/$label.txt"
+              return "$status"
+            fi
+          }
+          debug="$RUNNER_TEMP/prettier-debug.yaml"
+          sed 's/pnpm run format:check/pnpm exec prettier --debug-check/' .pre-commit-config.yaml > "$debug"
+          capture prettier-ast-equivalence "${pc[@]}" prettier --all-files --config "$debug"
+          formats=(prettier ruff-format ruby-format)
+          checks=(prettier oxlint stylelint ruff-check ruff-format rubocop)
+          for hook in "${checks[@]}"; do
+            capture "before-$hook" "${pc[@]}" "$hook" --all-files
+          done
+          for hook in "${formats[@]}"; do
+            capture "fix-$hook" "${pc[@]}" "$hook" --all-files --hook-stage manual --config "$cfg"
+          done
+          git diff --binary > "$out/baseline.patch"
+          git diff --numstat > "$out/numstat.tsv"
+          git diff -w --name-only > "$out/whitespace-exceptions.txt"
+          for hook in "${checks[@]}"; do
+            capture "after-$hook" "${pc[@]}" "$hook" --all-files
+          done
+          wc -l "$out/numstat.tsv" "$out/whitespace-exceptions.txt"
+          (cd "$out" && sha256sum baseline.patch > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: baseline-${{ matrix.group }}
+          path: ${{ runner.temp }}/baseline/
+          if-no-files-found: error
+          retention-days: 1
