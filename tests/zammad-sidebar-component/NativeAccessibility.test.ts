@@ -2,7 +2,7 @@
 // Copyright (c) 2026 WasalX
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { URL } from 'node:url'
+import { resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import axe from 'axe-core'
 import { afterEach, describe, expect, test } from 'vitest'
@@ -390,12 +390,12 @@ describe('native desktop/mobile accessibility overlay', () => {
   test('binds the shipped native fixture to the declared Zammad version and revision', () => {
     const declared = JSON.parse(
       readFileSync(
-        new URL('../../zammad-upstream.json', import.meta.url),
+        resolve(process.cwd(), '../../zammad-upstream.json'),
         'utf8',
       ),
     )
     const { version, revision, files } = JSON.parse(
-      readFileSync(new URL('source.json', shippedFixture), 'utf8'),
+      readFileSync(resolve(shippedFixture, 'source.json'), 'utf8'),
     ) as { version: string; revision: string; files: Record<string, string> }
 
     expect({ version, revision }).toEqual(declared)
@@ -403,7 +403,7 @@ describe('native desktop/mobile accessibility overlay', () => {
     expect(revision).toMatch(/^[\da-f]{40}$/u)
     expect(Object.keys(files).length).toBeGreaterThan(0)
     for (const [file, sha256] of Object.entries(files)) {
-      const content = readFileSync(new URL(file, shippedFixture))
+      const content = readFileSync(resolve(shippedFixture, file))
       const actual = createHash('sha256').update(content).digest('hex')
       expect(actual, file).toBe(sha256)
     }
@@ -412,9 +412,9 @@ describe('native desktop/mobile accessibility overlay', () => {
   test.each(['light', 'dark'])(
     'matches the shipped CLOSED and OpenID markup at 4.5:1 in %s',
     (theme) => {
-      const frontend = new URL('app/frontend/', shippedFixture)
+      const frontend = resolve(shippedFixture, 'app/frontend')
       const source = (path: string) =>
-        readFileSync(new URL(path, frontend), 'utf8')
+        readFileSync(resolve(frontend, path), 'utf8')
       const nativeTokens = Object.fromEntries(
         Array.from(
           source('apps/desktop/styles/tokens.css').matchAll(
