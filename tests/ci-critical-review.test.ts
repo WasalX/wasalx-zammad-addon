@@ -21,18 +21,18 @@ function workflowStep(job: string, name: string) {
   )
 }
 
-test('the verifier parity step ignores formatting and rejects logic changes', (t) => {
+test('verifier parity ignores formatting and detects logic drift', (t) => {
   const step = workflowStep('checks', 'Check critical review verifier parity')
   const directory = mkdtempSync(join(tmpdir(), 'critical-review-parity-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const fixture = join(directory, 'platform.py')
-  writeFileSync(join(directory, 'gh'), '#!/bin/sh\ncat "$PLATFORM_FIXTURE"\n', {
-    mode: 0o755,
-  })
+  const gh = '#!/bin/sh\ncat "$PLATFORM_FIXTURE"\n'
+  writeFileSync(join(directory, 'gh'), gh, { mode: 0o755 })
   const source = read('.github/critical-review.py')
+  const args = ['-e', '-o', 'pipefail', '-c', step.run]
   const compare = (content: string) => {
     writeFileSync(fixture, content)
-    const result = spawnSync(step.shell, ['-e', '-o', 'pipefail', '-c', step.run], {
+    const result = spawnSync(step.shell, args, {
       cwd: root,
       encoding: 'utf8',
       env: {
