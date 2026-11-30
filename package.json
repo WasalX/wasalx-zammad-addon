@@ -27,7 +27,7 @@
     ]
   },
   "devDependencies": {
-    "oxlint": "1.94.0",
+    "oxlint": "1.95.0",
     "postcss-html": "1.8.1",
     "prettier": "3.10.1",
     "stylelint": "18.1.0",
