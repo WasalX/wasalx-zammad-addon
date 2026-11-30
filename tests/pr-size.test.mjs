@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 const script = fileURLToPath(new URL('../scripts/pr-size.mjs', import.meta.url))
 
 test('PR size warns only above 1,000 counted lines', (t) => {
-  const { path: cwd, remove } = mkdtempDisposableSync(join(tmpdir(), 'pr-size-'))
+  const { path: cwd, remove } = mkdtempDisposableSync(join(tmpdir(), 'size-'))
   t.after(remove)
   const env = {
     ...process.env,
