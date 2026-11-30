@@ -8,7 +8,12 @@
     "strict": true,
     "target": "ES2023",
     "types": ["vitest/globals"],
-    "paths": { "#shared/i18n/index.ts": ["./stubs/i18n.ts"] }
+    "paths": {
+      "#shared/i18n/index.ts": ["./stubs/i18n.ts"],
+      "#shared/components/CommonBadge/types.ts": [
+        "../fixtures/zammad-native-accessibility/app/frontend/shared/components/CommonBadge/types.ts"
+      ]
+    }
   },
   "include": ["*.ts", "stubs/*.ts"]
 }

@@ -1,0 +1,26 @@
+{
+  "version": "7.2.3",
+  "revision": "d3f316a4002e123dfb0a7b71712d23434c073178",
+  "files": {
+    "app/frontend/apps/desktop/components/CommonButton/CommonButton.vue": "d26578977ad8b9eceb3cd9881bd6977f8489592381a6e0010015a211acb795f4",
+    "app/frontend/apps/desktop/components/CommonButton/types.ts": "3773c0761a25a99b6f80f4ebcf56dc15cc076a7a6341d550818cc6748b08f1cf",
+    "app/frontend/apps/desktop/components/CommonThirdPartyAuthenticationButton/CommonThirdPartyAuthenticationButton.vue": "3afc62950c3c8f1349eeee18a3997c0290c4e0e5399ba1f1b8b5b3ef453f0592",
+    "app/frontend/apps/desktop/components/CommonTicketStateIndicator/CommonTicketStateIndicator.vue": "43a461cd84a402a1e5d7b8a60b22ebe790b729e88f8799972fc36c97728dd2d2",
+    "app/frontend/apps/desktop/components/CommonTicketStateIndicator/CommonTicketStateIndicatorIcon.vue": "1900d507c2568eb2824d9b8781fe89977cc202684872406a10366a62f0d6eff9",
+    "app/frontend/apps/desktop/initializer/initializeGlobalComponentStyles.ts": "926f100ff2a7f75fe0b94d0eedc5ed9d76c2df4a2048490fc4e5ea013049405a",
+    "app/frontend/apps/desktop/pages/authentication/components/LoginThirdParty.vue": "e687850093eae2fa1c9bfc84ec39181d72287b3c3c9b692668f6f7e09bf2a943",
+    "app/frontend/apps/desktop/styles/tokens.css": "8368c9472c27e780ec3de5c8ea49d13ff9d0afe166a7fe6b96a7eac689769163",
+    "app/frontend/apps/mobile/pages/authentication/components/LoginThirdParty.vue": "012ff877faa38d6de9b9dbbf2f7defdf52c607cf970b06ed90e24f01dc05ba50",
+    "app/frontend/shared/components/CommonBadge/CommonBadge.vue": "61236ace28a6bb64334eb3eb0818cb8ee257c6d49aebb696b9867a9f13aefdb1",
+    "app/frontend/shared/components/CommonBadge/types.ts": "4a14584eb85bf508f04bdf69a4ab7fd4bdce24244f856591c838f9308b534a26",
+    "app/frontend/shared/components/CommonIcon/CommonIcon.vue": "f504a5b3e615eb0596182d7fba7d96ac7e6fd92c9d56e1c976c3b92682e0edf0",
+    "app/frontend/shared/components/CommonIcon/types.ts": "da8651aa3f8b293d600e326407a9516d7c7c3775d01da3620b10ade9c5a2b833",
+    "app/frontend/shared/components/CommonIcon/useIcons.ts": "05965904314ef8b474df95dcf9edfef4a9aee920e57301bae480e4b1804a24ce",
+    "app/frontend/shared/components/CommonIcon/usePrivateIcon.ts": "5927675dd5b5114560be6285389428fa87b2548e73dfdebe0f24423ec3e32e31",
+    "app/frontend/shared/components/CommonIcon/useRawHTMLIcon.ts": "3705009c884c5b8c060a3f1fc26c16fbbb1a902481a6764b3b59fe17a45334b1",
+    "app/frontend/shared/composables/authentication/useThirdPartyAuthentication.ts": "6f2bd478b8f778e3e0aaeb29471d6ad9a4779dbbc89cc22e9b7fc1cdd3b61ee9",
+    "app/frontend/shared/initializer/initializeBadgeClasses.ts": "399b65e2faaf44e6a6771f054f712bb2f4626155985a042b2ac4b24531dc1c5a",
+    "app/frontend/shared/types/authentication.ts": "2eb475d84595bdcb136be8c96c3137e57e8a30e1fb23b601a179e5e293a7c90a",
+    "app/frontend/shared/types/button.ts": "a28d9dd2aad3830741dacda77908fc4a034cbcb3e2e7789213c4e68f19f98f4c"
+  }
+}

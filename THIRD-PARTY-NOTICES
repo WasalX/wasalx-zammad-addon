@@ -1,5 +1,8 @@
 Zammad integration sources and native mail fixtures: AGPL-3.0-only. The full license is LICENSE; existing copyright and license headers remain intact.
 tests/fixtures/zammad-7.1.3/ holds unmodified Zammad 7.1.3 frontend sources (Copyright (C) 2012-2026 Zammad Foundation, AGPL-3.0) that the native accessibility test checks the contrast overrides against.
+tests/fixtures/zammad-native-accessibility/ holds unmodified Zammad frontend sources (Copyright (C) 2012-2026 Zammad Foundation, AGPL-3.0).
+Its source.json records the upstream commit and SHA-256 of each file.
+When zammad-upstream.json changes, copy the listed files from that exact upstream revision and refresh source.json in the same PR.
 Current preferred-form source and its build script are included. historical-source/index.json lists the source paths for every retained package; historical-source/rebuild.mjs reads them from its pinned Git revision to reconstruct and verify each exact sanitized package.
 
 The following non-commentable files added with the tests are covered by this repository's AGPL-3.0-only license:

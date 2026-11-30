@@ -3,5 +3,9 @@
   {
     "header": "Copyright (C) 2012-2026 Zammad Foundation, https://zammad-foundation.org/",
     "pathPrefix": "tests/fixtures/zammad-7.1.3/"
+  },
+  {
+    "header": "Copyright (C) 2012-2026 Zammad Foundation, https://zammad-foundation.org/",
+    "pathPrefix": "tests/fixtures/zammad-native-accessibility/app/frontend/"
   }
 ]
