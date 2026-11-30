@@ -19,7 +19,7 @@ const operations = useWasalxTicketOperations(ticketId, {
 </script>
 <template>
   <section
-    class="space-y-3 rounded-lg bg-white p-3 text-neutral-950 dark:bg-gray-950 dark:text-white"
+    class="wasalx-font space-y-3 rounded-lg bg-white p-3 text-neutral-950 dark:bg-gray-950 dark:text-white"
     :aria-label="$t('WasalX operations')"
   >
     <WasalxTicketOperations :operations="operations" />

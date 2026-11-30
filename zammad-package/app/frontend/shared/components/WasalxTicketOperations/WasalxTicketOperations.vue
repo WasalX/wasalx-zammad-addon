@@ -33,7 +33,7 @@ const { state: serviceWindowState, text: serviceWindowText } =
 
 <template>
   <div
-    class="space-y-3 bg-white text-neutral-950 dark:bg-gray-950 dark:text-white"
+    class="wasalx-font space-y-3 bg-white text-neutral-950 dark:bg-gray-950 dark:text-white"
   >
     <div
       v-if="loading"

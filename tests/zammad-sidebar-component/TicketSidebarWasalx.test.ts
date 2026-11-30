@@ -1339,6 +1339,31 @@ describe.each(['desktop', 'mobile'] as const)(
       expect(wrapper.text()).toContain('WasalX status is unavailable')
       expect(wrapper.text()).toContain('Retry status check')
     })
+    test('draws Arabic labels in the variable Noto Sans Arabic face, bold included', async () => {
+      const css = readFileSync(
+        `${process.cwd()}/../../zammad-package/app/frontend/shared/wasalx/tokens.css`,
+        'utf8',
+      )
+      const face = /@font-face \{([^}]*)\}/u.exec(css)?.[1] ?? ''
+      expect(face).toContain("font-family: 'Noto Sans Arabic';")
+      expect(face).toContain(
+        "src: url('/assets/wasalx/NotoSansArabic-Variable.woff2') format('woff2');",
+      )
+      // One variable face covers medium, semibold and bold.
+      expect(face).toContain('font-weight: 100 900;')
+      expect(face).toMatch(/unicode-range: u\+0600-06ff,/u)
+      expect(css).toMatch(
+        /\.wasalx-font \{\s*font-family: 'Fira Sans', 'Noto Sans Arabic',/u,
+      )
+      fetchMock.mockResolvedValue(response(panel('SENT')) as Response)
+      const wrapper = open()
+      await flushPromises()
+      const controls = wrapper.findAll('button, a')
+      expect(controls.length).toBeGreaterThan(0)
+      for (const control of controls) {
+        expect(control.element.closest('.wasalx-font')).not.toBeNull()
+      }
+    })
     test('draws the portal link as the full-width accent inside the panel', async () => {
       const value = panel('SENT')
       value.connection.provider = 'META'
@@ -1469,6 +1494,15 @@ describe('direct ticket customer-service window', () => {
     while (messageLists.length) messageLists.pop()?.remove()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+
+  test('draws the template action in the panel font', async () => {
+    const { messages } = open(new Date(start - 1).toISOString())
+    await settle()
+    const action = messages.querySelector(
+      '[data-test-id="wasalx-send-template"]',
+    )
+    expect(action?.classList.contains('wasalx-font')).toBe(true)
   })
 
   test('counts down open and closing, then blocks only public free text once closed', async () => {

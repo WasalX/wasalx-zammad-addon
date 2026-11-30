@@ -81,7 +81,7 @@ const templateButton = document.createElement('button')
 templateButton.type = 'button'
 // A secondary action: it is the recovery step, not a destructive one.
 templateButton.className =
-  'my-1 min-h-9 rounded-md border border-neutral-300 bg-white px-3 py-1 text-sm font-medium text-neutral-950 hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 dark:border-gray-700 dark:bg-gray-950 dark:text-white dark:hover:bg-gray-900'
+  'wasalx-font my-1 min-h-9 rounded-md border border-neutral-300 bg-white px-3 py-1 text-sm font-medium text-neutral-950 hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 dark:border-gray-700 dark:bg-gray-950 dark:text-white dark:hover:bg-gray-900'
 templateButton.dataset.testId = 'wasalx-send-template'
 templateButton.addEventListener('click', () => operations.openTemplatePicker())
 templateSlot.append(templateButton)
