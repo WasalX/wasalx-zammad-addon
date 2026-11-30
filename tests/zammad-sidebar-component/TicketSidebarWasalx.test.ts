@@ -1351,9 +1351,9 @@ describe.each(['desktop', 'mobile'] as const)(
       )
       // One variable face covers medium, semibold and bold.
       expect(face).toContain('font-weight: 100 900;')
-      expect(face).toMatch(/unicode-range: u\+0600-06ff,/u)
+      expect(face).toMatch(/unicode-range:\s+u\+0600-06ff,/u)
       expect(css).toMatch(
-        /\.wasalx-font \{\s*font-family: 'Fira Sans', 'Noto Sans Arabic',/u,
+        /\.wasalx-font \{\s*font-family:\s+'Fira Sans', 'Noto Sans Arabic',/u,
       )
       fetchMock.mockResolvedValue(response(panel('SENT')) as Response)
       const wrapper = open()

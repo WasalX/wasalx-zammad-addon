@@ -25,10 +25,13 @@
   font-style: normal;
   font-weight: 100 900;
   font-display: swap;
-  unicode-range: u+0600-06ff, u+0750-077f, u+0870-08ff, u+fb50-fdff, u+fe70-feff;
+  unicode-range:
+    u+0600-06ff, u+0750-077f, u+0870-08ff, u+fb50-fdff, u+fe70-feff;
 }
 
 /* Zammad's sans stack with the Arabic face after Fira Sans, so Latin text is unchanged. */
 .wasalx-font {
-  font-family: 'Fira Sans', 'Noto Sans Arabic', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-family:
+    'Fira Sans', 'Noto Sans Arabic', 'Helvetica Neue', Helvetica, Arial,
+    sans-serif;
 }
