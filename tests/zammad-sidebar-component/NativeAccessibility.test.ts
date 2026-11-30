@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 WasalX
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { afterEach, describe, expect, test } from 'vitest'
+import { URL } from 'node:url'
+import { mount } from '@vue/test-utils'
 import axe from 'axe-core'
+import { afterEach, describe, expect, test } from 'vitest'
 
 import { installNativeAccessibility } from '../../zammad-package/app/frontend/shared/wasalx/accessibility.ts'
+import CommonTicketStateIndicator from '../fixtures/zammad-native-accessibility/app/frontend/apps/desktop/components/CommonTicketStateIndicator/CommonTicketStateIndicator.vue'
+import DesktopLoginThirdParty from '../fixtures/zammad-native-accessibility/app/frontend/apps/desktop/pages/authentication/components/LoginThirdParty.vue'
+import MobileLoginThirdParty from '../fixtures/zammad-native-accessibility/app/frontend/apps/mobile/pages/authentication/components/LoginThirdParty.vue'
+import CommonBadge from '../fixtures/zammad-native-accessibility/app/frontend/shared/components/CommonBadge/CommonBadge.vue'
+import CommonIcon from '../fixtures/zammad-native-accessibility/app/frontend/shared/components/CommonIcon/CommonIcon.vue'
+import { EnumTicketStateColorCode } from './stubs/graphql-types.ts'
+import { shippedFixture } from './stubs/native-accessibility.ts'
 
 const disposers: Array<() => void> = []
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -373,4 +383,157 @@ describe('native desktop/mobile accessibility overlay', () => {
     expect(css).not.toContain('forced-color-adjust: none')
     expect(css).toContain('color: buttontext')
   })
+
+  test('binds the shipped native fixture to the declared Zammad version and revision', () => {
+    const declared = JSON.parse(
+      readFileSync(
+        new URL('../../zammad-upstream.json', import.meta.url),
+        'utf8',
+      ),
+    )
+    const { version, revision, files } = JSON.parse(
+      readFileSync(new URL('source.json', shippedFixture), 'utf8'),
+    ) as { version: string; revision: string; files: Record<string, string> }
+
+    expect({ version, revision }).toEqual(declared)
+    expect(version).toMatch(/^\d+\.\d+\.\d+$/u)
+    expect(revision).toMatch(/^[\da-f]{40}$/u)
+    expect(Object.keys(files).length).toBeGreaterThan(0)
+    for (const [file, sha256] of Object.entries(files)) {
+      const content = readFileSync(new URL(file, shippedFixture))
+      const actual = createHash('sha256').update(content).digest('hex')
+      expect(actual, file).toBe(sha256)
+    }
+  })
+
+  test.each(['light', 'dark'])(
+    'matches the shipped CLOSED and OpenID markup at 4.5:1 in %s',
+    (theme) => {
+      const frontend = new URL('app/frontend/', shippedFixture)
+      const source = (path: string) =>
+        readFileSync(new URL(path, frontend), 'utf8')
+      const nativeTokens = Object.fromEntries(
+        Array.from(
+          source('apps/desktop/styles/tokens.css').matchAll(
+            /--color-([\w-]+):\s*(#[\da-f]+);/gu,
+          ),
+          ([, name, value]) => [name, value],
+        ),
+      )
+      const auth = source(
+        'shared/composables/authentication/useThirdPartyAuthentication.ts',
+      )
+      const openId =
+        auth.split('name: EnumAuthenticationProvider.OpenidConnect,')[1] ?? ''
+      const providerAction =
+        /^[^}]+url: `([^$`]+)\$\{providerUrlQueryParams\.value\}`/u
+      const action = providerAction.exec(openId)?.[1]
+      expect(action, 'OpenID provider form action').toBeDefined()
+
+      const global = {
+        components: { CommonBadge, CommonIcon },
+        config: {
+          globalProperties: {
+            $t: (text: string) => text,
+            $c: { user_show_password_login: true },
+          },
+        },
+        directives: { tooltip: () => undefined },
+        stubs: { CommonLabel: true },
+      }
+      const providers = [
+        {
+          name: 'openid-query',
+          url: `${action}?fingerprint=synthetic`,
+          icon: 'openid-connect',
+          label: 'OpenID Connect',
+        },
+        {
+          name: 'openid-plain',
+          url: action!,
+          icon: 'openid-connect',
+          label: 'OpenID Connect',
+        },
+      ]
+      const closed = mount(CommonTicketStateIndicator, {
+        attachTo: document.body,
+        global,
+        props: { colorCode: EnumTicketStateColorCode.Closed, label: 'closed' },
+      })
+      const desktop = mount(DesktopLoginThirdParty, {
+        attachTo: document.body,
+        global,
+        props: { providers },
+      })
+      const mobile = mount(MobileLoginThirdParty, {
+        attachTo: document.body,
+        global,
+        props: { providers },
+      })
+      disposers.push(
+        () => closed.unmount(),
+        () => desktop.unmount(),
+        () => mobile.unmount(),
+      )
+      const buttons = desktop.findAll('button').map(({ element }) => element)
+      expect(buttons).toHaveLength(providers.length)
+      const targets = [closed.element, ...buttons]
+
+      document.documentElement.setAttribute('data-theme', theme)
+      const overlayStyle = overlay()
+      const native = sheet(`
+        .bg-green-300 { background-color: ${nativeTokens['green-300']}; }
+        .text-green-500 { color: ${nativeTokens['green-500']}; }
+        [data-theme='dark'] .dark\\:bg-green-900 { background-color: ${nativeTokens['green-900']}; }
+        .bg-blue-800 { background-color: ${nativeTokens['blue-800']}; }
+        .text-white { color: ${nativeTokens.white}; }
+      `)
+      document.head.replaceChildren(native, overlayStyle)
+      const rules = Array.from(overlayStyle.sheet!.cssRules)
+      const forcedColors = rules.find(
+        (rule): rule is CSSMediaRule =>
+          rule.type === CSSRule.MEDIA_RULE &&
+          (rule as CSSMediaRule).media.mediaText === '(forced-colors: active)',
+      )
+      expect(forcedColors, 'forced-colors overrides').toBeDefined()
+
+      for (const group of [rules, Array.from(forcedColors!.cssRules)]) {
+        const matched = new Set<Element>()
+        for (const rule of group) {
+          if (rule.type !== CSSRule.STYLE_RULE) continue
+          const { selectorText, style } = rule as CSSStyleRule
+          if (!style.getPropertyValue('color')) continue
+          const elements = document.querySelectorAll(selectorText)
+          expect(elements.length, selectorText).toBeGreaterThan(0)
+          elements.forEach((element) => matched.add(element))
+        }
+        expect(matched).toEqual(new Set(targets))
+      }
+
+      for (const order of [[native, overlayStyle], [overlayStyle, native]]) {
+        document.head.replaceChildren(...order)
+        for (const target of targets) {
+          const style = getComputedStyle(target)
+          const text =
+            target === closed.element
+              ? target
+              : target.querySelector(':scope > span')
+          expect(text, 'visible native label').not.toBeNull()
+          const background =
+            target === closed.element
+              ? theme === 'dark'
+                ? 'green-900'
+                : 'green-300'
+              : 'blue-800'
+          expect(channels(style.backgroundColor)).toEqual(
+            channels(nativeTokens[background]),
+          )
+          expect(
+            contrast(getComputedStyle(text!).color, style.backgroundColor),
+            target.textContent?.trim(),
+          ).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+    },
+  )
 })

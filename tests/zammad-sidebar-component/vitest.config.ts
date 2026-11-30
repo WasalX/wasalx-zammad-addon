@@ -13,11 +13,40 @@ const sidebar = local(
 )
 const sidebarTypes = local('./stubs/sidebar-types.ts')
 
+const nativeFixture = local(
+  '../fixtures/zammad-native-accessibility/app/frontend',
+)
+const commonButton = '#desktop/components/CommonButton/CommonButton.vue'
+const nativeSupport = local('./stubs/native-accessibility.ts')
+const nativeImports = new Map<string, string>([
+  [
+    commonButton,
+    nativeFixture + '/apps/desktop/components/CommonButton/CommonButton.vue',
+  ],
+  [
+    '#desktop/components/CommonThirdPartyAuthenticationButton/CommonThirdPartyAuthenticationButton.vue',
+    nativeFixture +
+      '/apps/desktop/components/CommonThirdPartyAuthenticationButton/CommonThirdPartyAuthenticationButton.vue',
+  ],
+  ...[
+    '#shared/server/apollo/utils/csrfToken.ts',
+    '#shared/utils/log.ts',
+    './useIcons.ts',
+    './usePrivateIcon.ts',
+    'lodash-es',
+  ].map((source): [string, string] => [source, nativeSupport]),
+])
+
 export default defineConfig({
   plugins: [
     {
-      name: 'wasalx-zammad-external-type-fixture',
+      name: 'wasalx-zammad-fixtures',
       enforce: 'pre',
+      resolveId(source, importer) {
+        if (importer?.startsWith(nativeFixture + '/'))
+          return nativeImports.get(source)
+        if (source === commonButton) return local('./stubs/CommonButton.vue')
+      },
       transform(source, id) {
         if (id !== sidebar) return
         // compiler-sfc resolves imported defineProps types before Vite aliases.
@@ -51,10 +80,6 @@ export default defineConfig({
       {
         find: '#desktop/components/layout/LayoutContent.vue',
         replacement: local('./stubs/LayoutContent.vue'),
-      },
-      {
-        find: '#desktop/components/CommonButton/CommonButton.vue',
-        replacement: local('./stubs/CommonButton.vue'),
       },
       {
         find: '#desktop/components/CommonLoader/CommonLoader.vue',
