@@ -54,6 +54,30 @@ jobs:
           printf '%s  %s\n' "$ACTIONLINT_SHA256" "$archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
+      - name: Check critical review verifier parity
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Update this pin only through a reviewed PR.
+          PLATFORM_VERIFIER_SHA: cbdd84a9ab5687da3eaf55d40c1b3ebeba1aa1e7
+        run: |
+          [[ "$PLATFORM_VERIFIER_SHA" =~ ^[0-9a-f]{40}$ ]]
+          platform_verifier="$RUNNER_TEMP/platform-critical-review.py"
+          timeout --kill-after=1s 20s gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/WasalX/wasalx-platform/contents/.github/critical-review.py?ref=$PLATFORM_VERIFIER_SHA" > "$platform_verifier"
+          python3 -I -B - .github/critical-review.py "$platform_verifier" <<'PY'
+          import ast
+          from pathlib import Path
+          import sys
+
+          def syntax(path):
+              return ast.dump(ast.parse(path.read_bytes(), filename=str(path)))
+
+          addon, platform = map(Path, sys.argv[1:])
+          if syntax(addon) != syntax(platform):
+              sys.exit("Add-on critical-review.py differs from the pinned platform verifier.")
+          print("Add-on and pinned platform critical-review.py match.")
+          PY
       - &setup-node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: {node-version: '24.22.3', package-manager-cache: false}
