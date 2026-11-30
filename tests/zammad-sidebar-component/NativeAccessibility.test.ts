@@ -14,7 +14,10 @@ import MobileLoginThirdParty from '../fixtures/zammad-native-accessibility/app/f
 import CommonBadge from '../fixtures/zammad-native-accessibility/app/frontend/shared/components/CommonBadge/CommonBadge.vue'
 import CommonIcon from '../fixtures/zammad-native-accessibility/app/frontend/shared/components/CommonIcon/CommonIcon.vue'
 import { EnumTicketStateColorCode } from './stubs/graphql-types.ts'
-import { shippedFixture } from './stubs/native-accessibility.ts'
+import {
+  initializeDesktopBadgeClasses,
+  shippedFixture,
+} from './stubs/native-accessibility.ts'
 
 const disposers: Array<() => void> = []
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -455,6 +458,7 @@ describe('native desktop/mobile accessibility overlay', () => {
           label: 'OpenID Connect',
         },
       ]
+      initializeDesktopBadgeClasses()
       const closed = mount(CommonTicketStateIndicator, {
         attachTo: document.body,
         global,

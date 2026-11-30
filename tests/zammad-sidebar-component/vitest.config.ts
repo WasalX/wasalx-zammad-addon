@@ -29,12 +29,20 @@ const nativeImports = new Map<string, string>([
       '/apps/desktop/components/CommonThirdPartyAuthenticationButton/CommonThirdPartyAuthenticationButton.vue',
   ],
   ...[
-    '#shared/server/apollo/utils/csrfToken.ts',
-    '#shared/utils/log.ts',
-    './useIcons.ts',
-    './usePrivateIcon.ts',
-    'lodash-es',
-  ].map((source): [string, string] => [source, nativeSupport]),
+    'shared/initializer/initializeBadgeClasses.ts',
+    'shared/components/CommonBadge/types.ts',
+    'shared/components/CommonIcon/types.ts',
+    'shared/types/authentication.ts',
+    'shared/types/button.ts',
+    'apps/desktop/components/CommonButton/types.ts',
+  ].map((path): [string, string] => [
+    '#' + path.replace(/^apps\//u, ''),
+    nativeFixture + '/' + path,
+  ]),
+  ['#shared/i18n.ts', local('./stubs/i18n.ts')],
+  ['#shared/server/apollo/utils/csrfToken.ts', nativeSupport],
+  ['#shared/utils/log.ts', nativeSupport],
+  ['lodash-es', nativeSupport],
 ])
 
 export default defineConfig({
