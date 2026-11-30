@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (c) 2026 WasalX */
+/* WasalX design tokens used by package UI; values match the platform's app/design-system/tokens.css. */
+:root {
+  --wasalx-color-warning: #965608;
+  --wasalx-color-accent-solid: #6557d8;
+  --wasalx-color-accent-solid-hover: #5141c8;
+  --wasalx-color-accent-focus: #6557d8;
+}
+
+[data-theme='dark'] {
+  --wasalx-color-warning: #f3ad4e;
+  --wasalx-color-accent-solid: #6d5ce7;
+  --wasalx-color-accent-solid-hover: #6557d8;
+  --wasalx-color-accent-focus: #8c7cf4;
+}

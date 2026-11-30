@@ -2,6 +2,7 @@
 <!-- Copyright (c) 2026 WasalX -->
 <script setup lang="ts">
 import type { WasalxTicketOperationsState } from './useWasalxTicketOperations.ts'
+import '../../wasalx/tokens.css'
 
 const props = defineProps<{ operations: WasalxTicketOperationsState }>()
 const {
@@ -164,7 +165,7 @@ const { state: serviceWindowState, text: serviceWindowText } =
             <dd
               class="mt-1 flex items-start gap-1.5"
               :class="{
-                'text-[#965608] dark:text-[#f3ad4e]':
+                'text-[var(--wasalx-color-warning)]':
                   serviceWindowState === 'closing',
                 'text-red-700 dark:text-red-400':
                   serviceWindowState === 'closed',
@@ -421,7 +422,7 @@ const { state: serviceWindowState, text: serviceWindowText } =
         :href="panel.portal_url"
         target="_blank"
         rel="noopener noreferrer"
-        class="flex min-h-10 w-full items-center justify-center rounded-md bg-[#6557d8] px-3 text-sm font-medium text-white no-underline hover:bg-[#5141c8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6557d8] dark:bg-[#6d5ce7] dark:hover:bg-[#6557d8] dark:focus-visible:outline-[#8c7cf4]"
+        class="flex min-h-10 w-full items-center justify-center rounded-md bg-[var(--wasalx-color-accent-solid)] px-3 text-sm font-medium text-white no-underline hover:bg-[var(--wasalx-color-accent-solid-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--wasalx-color-accent-focus)]"
       >
         {{ $t('Open in WasalX') }}
         <span class="ms-2" aria-hidden="true">↗</span>

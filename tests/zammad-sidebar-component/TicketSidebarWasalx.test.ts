@@ -1348,7 +1348,11 @@ describe.each(['desktop', 'mobile'] as const)(
       await flushPromises()
       const portal = wrapper.get(`a[href="${value.portal_url}"]`)
       expect(portal.classes()).toEqual(
-        expect.arrayContaining(['w-full', 'bg-[#6557d8]', 'text-white']),
+        expect.arrayContaining([
+          'w-full',
+          'bg-[var(--wasalx-color-accent-solid)]',
+          'text-white',
+        ]),
       )
       expect(portal.classes()).not.toContain('bg-neutral-950')
       if (view === 'mobile') {
@@ -1489,7 +1493,9 @@ describe('direct ticket customer-service window', () => {
     const closingIcon = line(wrapper).get('dd svg')
     expect(closingIcon.attributes('aria-hidden')).toBe('true')
     expect(closingIcon.attributes('data-icon')).toBe('warning')
-    expect(line(wrapper).get('dd').classes()).toContain('text-[#965608]')
+    expect(line(wrapper).get('dd').classes()).toContain(
+      'text-[var(--wasalx-color-warning)]',
+    )
     expect(messages.querySelector('button')).toBeNull()
     expect(blocker(body)).toBeUndefined()
 
