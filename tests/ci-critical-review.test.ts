@@ -54,7 +54,10 @@ test('verifier parity ignores formatting and detects logic drift', (t) => {
 })
 
 test('ci-gate requires a reviewer GO for risk paths', async (t) => {
-  const step = workflowStep('ci-gate', 'Require the critical-path review verdict')
+  const step = workflowStep(
+    'ci-gate',
+    'Require the critical-path review verdict',
+  )
   assert.equal(
     step.if,
     "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
