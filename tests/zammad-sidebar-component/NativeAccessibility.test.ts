@@ -511,7 +511,10 @@ describe('native desktop/mobile accessibility overlay', () => {
         expect(matched).toEqual(new Set(targets))
       }
 
-      for (const order of [[native, overlayStyle], [overlayStyle, native]]) {
+      for (const order of [
+        [native, overlayStyle],
+        [overlayStyle, native],
+      ]) {
         document.head.replaceChildren(...order)
         for (const target of targets) {
           const style = getComputedStyle(target)
