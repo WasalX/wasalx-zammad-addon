@@ -149,7 +149,7 @@ const { state: serviceWindowState, text: serviceWindowText } =
             <dt class="text-neutral-600 dark:text-neutral-400">
               {{ $t('Last activity') }}
             </dt>
-            <dd class="mt-1 font-mono tabular-nums">
+            <dd class="mt-1 tabular-nums">
               {{ timestamp(panel.connection.last_provider_event_at) }}
             </dd>
           </div>
@@ -160,17 +160,55 @@ const { state: serviceWindowState, text: serviceWindowText } =
             <dt class="text-neutral-600 dark:text-neutral-400">
               {{ $t('Customer-service window') }}
             </dt>
+            <!-- Each state differs in word and icon shape, not colour alone (WCAG 1.4.1). -->
             <dd
-              class="mt-1"
+              class="mt-1 flex items-start gap-1.5"
               :class="{
-                'text-amber-700 dark:text-amber-400':
+                'text-[#965608] dark:text-[#f3ad4e]':
                   serviceWindowState === 'closing',
                 'text-red-700 dark:text-red-400':
                   serviceWindowState === 'closed',
               }"
               :data-state="serviceWindowState"
             >
-              {{ serviceWindowText }}
+              <svg
+                v-if="serviceWindowState === 'closing'"
+                data-icon="warning"
+                class="mt-px size-4 shrink-0"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 3 2 21h20L12 3Z" />
+                <path d="M12 10v4m0 3.5v.01" />
+              </svg>
+              <svg
+                v-else-if="serviceWindowState === 'closed'"
+                data-icon="closed"
+                class="mt-px size-4 shrink-0"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="9" />
+                <path d="m5.6 5.6 12.8 12.8" />
+              </svg>
+              <span>
+                <template v-if="serviceWindowState === 'closing'">
+                  <strong class="font-semibold">{{
+                    $t('Needs attention')
+                  }}</strong>
+                  ·
+                </template>
+                {{ serviceWindowText }}
+              </span>
             </dd>
           </div>
           <div v-if="panel.ticket.bot_state">
@@ -383,7 +421,7 @@ const { state: serviceWindowState, text: serviceWindowText } =
         :href="panel.portal_url"
         target="_blank"
         rel="noopener noreferrer"
-        class="flex min-h-10 items-center justify-center rounded-md bg-neutral-950 px-3 text-sm font-medium text-white no-underline hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 dark:bg-white dark:text-neutral-950 dark:hover:bg-neutral-200"
+        class="flex min-h-10 w-full items-center justify-center rounded-md bg-[#6557d8] px-3 text-sm font-medium text-white no-underline hover:bg-[#5141c8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6557d8] dark:bg-[#6d5ce7] dark:hover:bg-[#6557d8] dark:focus-visible:outline-[#8c7cf4]"
       >
         {{ $t('Open in WasalX') }}
         <span class="ms-2" aria-hidden="true">↗</span>
