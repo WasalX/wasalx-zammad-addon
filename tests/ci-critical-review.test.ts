@@ -5,19 +5,56 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-test('ci-gate requires a reviewer GO for risk paths', async (t) => {
-  const root = new URL('../', import.meta.url)
-  const read = (file: string) => readFileSync(new URL(file, root), 'utf8')
+const root = new URL('../', import.meta.url)
+const read = (file: string) => readFileSync(new URL(file, root), 'utf8')
+
+function workflowStep(job: string, name: string) {
   const ruby = `
-    gate = YAML.safe_load_file('.github/workflows/ci.yml', aliases: true).fetch('jobs').fetch('ci-gate')
-    puts JSON.generate(gate.fetch('steps').find { |step| step['name'] == 'Require the critical-path review verdict' })
+    job = YAML.safe_load_file('.github/workflows/ci.yml', aliases: true).fetch('jobs').fetch(ARGV[0])
+    puts JSON.generate(job.fetch('steps').find { |step| step['name'] == ARGV[1] })
   `
-  const step = JSON.parse(
-    execFileSync('ruby', ['-rjson', '-ryaml', '-e', ruby], {
+  return JSON.parse(
+    execFileSync('ruby', ['-rjson', '-ryaml', '-e', ruby, job, name], {
       cwd: root,
       encoding: 'utf8',
     }),
   )
+}
+
+test('the verifier parity step ignores formatting and rejects logic changes', (t) => {
+  const step = workflowStep('checks', 'Check critical review verifier parity')
+  const directory = mkdtempSync(join(tmpdir(), 'critical-review-parity-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const fixture = join(directory, 'platform.py')
+  writeFileSync(join(directory, 'gh'), '#!/bin/sh\ncat "$PLATFORM_FIXTURE"\n', {
+    mode: 0o755,
+  })
+  const source = read('.github/critical-review.py')
+  const compare = (content: string) => {
+    writeFileSync(fixture, content)
+    const result = spawnSync(step.shell, ['-e', '-o', 'pipefail', '-c', step.run], {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${directory}:${process.env.PATH}`,
+        RUNNER_TEMP: directory,
+        PLATFORM_VERIFIER_SHA: step.env.PLATFORM_VERIFIER_SHA,
+        PLATFORM_FIXTURE: fixture,
+      },
+    })
+    assert.ifError(result.error)
+    return result
+  }
+  const formatted = compare('\n' + source)
+  assert.equal(formatted.status, 0, formatted.stderr)
+  const drifted = compare(source + '\nprint("Unexpected verifier output")\n')
+  assert.equal(drifted.status, 1, drifted.stdout + drifted.stderr)
+  assert.match(drifted.stderr, /differs from the pinned platform verifier/u)
+})
+
+test('ci-gate requires a reviewer GO for risk paths', async (t) => {
+  const step = workflowStep('ci-gate', 'Require the critical-path review verdict')
   assert.equal(
     step.if,
     "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
