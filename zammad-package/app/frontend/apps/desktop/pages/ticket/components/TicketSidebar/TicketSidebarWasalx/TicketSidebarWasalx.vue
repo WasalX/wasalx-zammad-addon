@@ -79,8 +79,9 @@ const publicWhatsAppReply = computed(() => {
 const templateSlot = document.createElement('li')
 const templateButton = document.createElement('button')
 templateButton.type = 'button'
+// A secondary action: it is the recovery step, not a destructive one.
 templateButton.className =
-  'my-1 min-h-9 rounded-md border border-current px-3 py-1 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2'
+  'my-1 min-h-9 rounded-md border border-neutral-300 bg-white px-3 py-1 text-sm font-medium text-neutral-950 hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 dark:border-gray-700 dark:bg-gray-950 dark:text-white dark:hover:bg-gray-900'
 templateButton.dataset.testId = 'wasalx-send-template'
 templateButton.addEventListener('click', () => operations.openTemplatePicker())
 templateSlot.append(templateButton)
@@ -99,12 +100,15 @@ watch(
   ) => {
     const body = currentForm?.getNodeByName('body')
     if (!body || state !== 'closed' || !publicReply) return
+    // A blocking UI message stops the send; an error type would mark the
+    // still-empty reply field red before the agent has typed anything.
     body.store.set(
       createMessage({
         key: windowMessageKey,
-        type: 'error',
+        type: 'ui',
         blocking: true,
         visible: true,
+        meta: { showAsMessage: true, localize: false },
         value: operations.serviceWindow.text.value,
       }),
     )

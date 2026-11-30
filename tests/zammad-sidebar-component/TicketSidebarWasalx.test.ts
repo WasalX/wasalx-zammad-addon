@@ -854,6 +854,13 @@ describe('TicketSidebarWasalx mounted agent interactions', () => {
       /WAHA|Provider|Binding|Rule version/i,
     )
     expect(wrapper.text()).toContain('Last activity')
+    // Mono is only for values an operator may copy.
+    expect(
+      wrapper
+        .findAll('dt')
+        .find((term) => term.text() === 'Last activity')
+        ?.element.nextElementSibling?.classList.contains('font-mono'),
+    ).toBe(false)
     expect(wrapper.text()).toContain('Customer One')
     expect(wrapper.text()).toContain('+12025550184')
     expect(wrapper.text()).not.toContain('Connection checked')
@@ -1332,6 +1339,32 @@ describe.each(['desktop', 'mobile'] as const)(
       expect(wrapper.text()).toContain('WasalX status is unavailable')
       expect(wrapper.text()).toContain('Retry status check')
     })
+    test('draws the portal link as the full-width accent inside the panel', async () => {
+      const value = panel('SENT')
+      value.connection.provider = 'META'
+      value.service_window_expires_at = new Date(Date.now() - 1).toISOString()
+      fetchMock.mockResolvedValue(response(value) as Response)
+      const wrapper = open()
+      await flushPromises()
+      const portal = wrapper.get(`a[href="${value.portal_url}"]`)
+      expect(portal.classes()).toEqual(
+        expect.arrayContaining([
+          'w-full',
+          'bg-[var(--wasalx-color-accent-solid)]',
+          'text-white',
+        ]),
+      )
+      expect(portal.classes()).not.toContain('bg-neutral-950')
+      if (view === 'mobile') {
+        // The phone panel is one padded, rounded container holding every action.
+        expect(wrapper.classes()).toEqual(
+          expect.arrayContaining(['bg-white', 'p-3', 'rounded-lg']),
+        )
+        const template = wrapper.get('[data-test-id="wasalx-send-template"]')
+        expect(template.classes()).toContain('border-neutral-300')
+        expect(template.classes()).not.toContain('border-current')
+      }
+    })
     test('does not expose operations or retries for an ordinary ticket', async () => {
       fetchMock.mockResolvedValue(response({}, 404) as Response)
       const wrapper = open()
@@ -1447,12 +1480,22 @@ describe('direct ticket customer-service window', () => {
     expect(line(wrapper).text()).toContain('Customer-service window')
     expect(line(wrapper).text()).toContain('Send window expires')
     expect(line(wrapper).text()).toContain('in 3 hours')
+    expect(line(wrapper).text()).not.toContain('Needs attention')
+    expect(line(wrapper).find('dd svg').exists()).toBe(false)
     expect(messages.querySelector('button')).toBeNull()
     expect(blocker(body)).toBeUndefined()
 
     await advance(2 * 60 * 60 * 1000 + 30 * 60 * 1000)
     expect(line(wrapper).get('dd').attributes('data-state')).toBe('closing')
     expect(line(wrapper).text()).toContain('in 30 minutes')
+    // WCAG 1.4.1: closing is told by a word and an icon, not by colour alone.
+    expect(line(wrapper).text()).toContain('Needs attention')
+    const closingIcon = line(wrapper).get('dd svg')
+    expect(closingIcon.attributes('aria-hidden')).toBe('true')
+    expect(closingIcon.attributes('data-icon')).toBe('warning')
+    expect(line(wrapper).get('dd').classes()).toContain(
+      'text-[var(--wasalx-color-warning)]',
+    )
     expect(messages.querySelector('button')).toBeNull()
     expect(blocker(body)).toBeUndefined()
 
@@ -1461,14 +1504,22 @@ describe('direct ticket customer-service window', () => {
     expect(line(wrapper).text()).toContain(
       'Window closed: send an approved template',
     )
+    expect(line(wrapper).text()).not.toContain('Needs attention')
+    expect(line(wrapper).get('dd svg').attributes('data-icon')).toBe('closed')
+    // A blocking UI message stops the send without marking the empty field as an error.
     expect(blocker(body)).toMatchObject({
+      type: 'ui',
       blocking: true,
       visible: true,
+      meta: { showAsMessage: true },
       value: 'Window closed: send an approved template',
     })
     const trigger = messages.querySelector('button')
     expect(trigger?.type).toBe('button')
     expect(trigger?.textContent).toContain('Send WhatsApp template')
+    // The recovery step is a secondary action, never a danger outline.
+    expect(trigger?.className).not.toMatch(/border-current|red-/u)
+    expect(trigger?.className).toContain('border-neutral-300')
     // axe schedules its checks on real timers.
     vi.useRealTimers()
     await expectComponentAccessible(wrapper)

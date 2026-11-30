@@ -18,12 +18,15 @@ const operations = useWasalxTicketOperations(ticketId, {
 })
 </script>
 <template>
-  <section class="space-y-3 pb-4" :aria-label="$t('WasalX operations')">
+  <section
+    class="space-y-3 rounded-lg bg-white p-3 text-neutral-950 dark:bg-gray-950 dark:text-white"
+    :aria-label="$t('WasalX operations')"
+  >
     <WasalxTicketOperations :operations="operations" />
     <button
       v-if="operations.canSendTemplate.value"
       type="button"
-      class="min-h-11 rounded-lg border border-current px-3 py-2 font-medium focus-visible:outline-2 focus-visible:outline-offset-2"
+      class="min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-medium text-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 dark:border-gray-700 dark:bg-gray-950 dark:text-white"
       data-test-id="wasalx-send-template"
       @click="operations.openTemplatePicker"
     >
