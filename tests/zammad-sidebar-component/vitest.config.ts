@@ -13,11 +13,48 @@ const sidebar = local(
 )
 const sidebarTypes = local('./stubs/sidebar-types.ts')
 
+const nativeFixture = local(
+  '../fixtures/zammad-native-accessibility/app/frontend',
+)
+const commonButton = '#desktop/components/CommonButton/CommonButton.vue'
+const nativeSupport = local('./stubs/native-accessibility.ts')
+const nativeImports = new Map<string, string>([
+  [
+    commonButton,
+    nativeFixture + '/apps/desktop/components/CommonButton/CommonButton.vue',
+  ],
+  [
+    '#desktop/components/CommonThirdPartyAuthenticationButton/CommonThirdPartyAuthenticationButton.vue',
+    nativeFixture +
+      '/apps/desktop/components/CommonThirdPartyAuthenticationButton/CommonThirdPartyAuthenticationButton.vue',
+  ],
+  ...[
+    'shared/initializer/initializeBadgeClasses.ts',
+    'shared/components/CommonBadge/types.ts',
+    'shared/components/CommonIcon/types.ts',
+    'shared/types/authentication.ts',
+    'shared/types/button.ts',
+    'apps/desktop/components/CommonButton/types.ts',
+  ].map((path): [string, string] => [
+    '#' + path.replace(/^apps\//u, ''),
+    nativeFixture + '/' + path,
+  ]),
+  ['#shared/i18n.ts', local('./stubs/i18n.ts')],
+  ['#shared/server/apollo/utils/csrfToken.ts', nativeSupport],
+  ['#shared/utils/log.ts', nativeSupport],
+  ['lodash-es', nativeSupport],
+])
+
 export default defineConfig({
   plugins: [
     {
-      name: 'wasalx-zammad-external-type-fixture',
+      name: 'wasalx-zammad-fixtures',
       enforce: 'pre',
+      resolveId(source, importer) {
+        if (importer?.startsWith(nativeFixture + '/'))
+          return nativeImports.get(source)
+        if (source === commonButton) return local('./stubs/CommonButton.vue')
+      },
       transform(source, id) {
         if (id !== sidebar) return
         // compiler-sfc resolves imported defineProps types before Vite aliases.
@@ -51,10 +88,6 @@ export default defineConfig({
       {
         find: '#desktop/components/layout/LayoutContent.vue',
         replacement: local('./stubs/LayoutContent.vue'),
-      },
-      {
-        find: '#desktop/components/CommonButton/CommonButton.vue',
-        replacement: local('./stubs/CommonButton.vue'),
       },
       {
         find: '#desktop/components/CommonLoader/CommonLoader.vue',
