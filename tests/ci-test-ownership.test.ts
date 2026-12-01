@@ -170,6 +170,8 @@ test('the gate requires dependency review independently of the advisory report',
     prChecks.steps?.at(-1)?.run?.trim(),
     'python3 -B scripts/check-source-style.py report',
   )
+  assert.equal(prChecks.steps?.at(-1)?.['timeout-minutes'], 2)
+  assert.equal(prChecks.steps?.at(-1)?.['continue-on-error'], true)
 
   const gate = jobs['ci-gate'].steps?.find(
     (step) => step.name === 'Require checks and applicable dependency review',

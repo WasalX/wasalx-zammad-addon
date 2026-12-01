@@ -1,21 +1,32 @@
 {
-  "measured_at": "2026-11-27",
+  "measured_at": "2026-12-01",
   "workflow": ".github/workflows/ci.yml",
-  "runs": 27,
-  "first_run": 45828741447,
-  "last_run": 46066683828,
+  "runs": 3,
+  "first_run": 46735489048,
+  "last_run": 46743292953,
   "jobs": {
-    "dependency-review": {
-      "p95_minutes": 0.3
-    },
     "checks": {
+      "runs": 3,
       "p95_minutes": 1.2833
     },
-    "source-style-report": {
-      "p95_minutes": 2.0667
+    "pr-checks": {
+      "runs": 1,
+      "p95_minutes": 2.35,
+      "samples": [
+        { "run": 46735489048, "job": 142958093953, "seconds": 141, "report_seconds": 120 }
+      ],
+      "pre_consolidation_report": {
+        "runs": 6,
+        "first_run": 46722129200,
+        "last_run": 46734803573,
+        "job_p95_seconds": 138,
+        "report_p95_seconds": 120,
+        "setup_p95_seconds": 49
+      }
     },
     "ci-gate": {
-      "p95_minutes": 0.1
+      "runs": 3,
+      "p95_minutes": 0.15
     }
   }
 }

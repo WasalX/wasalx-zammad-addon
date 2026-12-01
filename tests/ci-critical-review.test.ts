@@ -76,6 +76,13 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       'set -euo pipefail',
       'test "$1" = api',
       'shift',
+      'if [[ -n "$REVIEW_RETRY_ENDPOINT" && ( "${!#}" == "$REVIEW_RETRY_ENDPOINT" || "$1" == "$REVIEW_RETRY_ENDPOINT" ) ]]; then',
+      '  printf "attempt\\n" >> "$REVIEW_FIXTURE.attempts"',
+      '  if [[ "$REVIEW_RETRY_MODE" == always || $(wc -l < "$REVIEW_FIXTURE.attempts") == 1 ]]; then',
+      '    printf "partial response\\n"',
+      '    exit 124',
+      '  fi',
+      'fi',
       'if [[ "$1" == graphql ]]; then',
       '  jq -e .graphql "$REVIEW_FIXTURE"',
       'elif [[ "${2:-}" == --jq ]]; then',
@@ -87,6 +94,9 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
     { mode: 0o755 },
   )
 
+  writeFileSync(join(directory, 'sleep'), '#!/usr/bin/env bash\n[[ "$*" == 1 ]]\n', {
+    mode: 0o755,
+  })
   const base = 'a'.repeat(40)
   const head = 'b'.repeat(40)
   const candidate = 'c'.repeat(40)
@@ -187,14 +197,48 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       'merge_group',
     ],
     ['docs-only change without a GO', 'README.md', []],
+    [
+      'base policy directory read recovers after one timeout',
+      packageSource,
+      [go],
+      undefined,
+      'pull_request',
+      `${repo}/contents/.github?ref=${base}`,
+    ],
+    [
+      'verifier API read recovers after one timeout',
+      packageSource,
+      [go],
+      undefined,
+      'merge_group',
+      `${repo}/pulls/1/files?per_page=100`,
+    ],
+    [
+      'verifier API read fails closed after both attempts',
+      packageSource,
+      [go],
+      /Critical review gate failed/u,
+      'merge_group',
+      `${repo}/pulls/1/files?per_page=100`,
+      'always',
+    ],
   ] as const
-  for (const [name, path, comments, failure, event = 'pull_request'] of cases) {
+  for (const [
+    name,
+    path,
+    comments,
+    failure,
+    event = 'pull_request',
+    retryEndpoint = '',
+    retryMode = 'once',
+  ] of cases) {
     await t.test(name, () => {
       const queued = event === 'merge_group'
       const eventPayload = queued
         ? { merge_group: mergeGroup }
         : { pull_request: pr }
       writeFileSync(eventPath, JSON.stringify(eventPayload))
+      writeFileSync(fixture + '.attempts', '')
       const files = [[{ filename: path, status: 'modified' }]]
       writeFileSync(
         fixture,
@@ -219,6 +263,8 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
           PATH: `${directory}:${process.env.PATH}`,
           GH_TOKEN: '',
           REVIEW_FIXTURE: fixture,
+          REVIEW_RETRY_ENDPOINT: retryEndpoint,
+          REVIEW_RETRY_MODE: retryMode,
           REVIEW_BASE: base,
           RUNNER_TEMP: directory,
           GITHUB_EVENT_NAME: event,
@@ -231,6 +277,13 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       assert.ifError(result.error)
       const expected = failure ? 1 : 0
       assert.equal(result.status, expected, result.stdout + result.stderr)
+      if (retryEndpoint) {
+        assert.equal(
+          readFileSync(fixture + '.attempts', 'utf8'),
+          'attempt\nattempt\n',
+        )
+        assert.match(result.stderr, /Review API read failed \(exit 124/u)
+      }
       if (failure) {
         assert.match(result.stderr, failure)
       } else if (comments.length) {
