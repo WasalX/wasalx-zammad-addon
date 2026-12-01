@@ -62,23 +62,79 @@ function packageRubyTests(source: string) {
   return owned
 }
 
-function ciOwnedTests() {
+type Workflow = {
+  concurrency?: unknown
+  jobs: Record<
+    string,
+    {
+      concurrency?: {
+        group: string
+        queue: string
+        'cancel-in-progress': boolean
+      }
+      steps?: Array<{ run?: string }>
+    }
+  >
+}
+
+function readWorkflows(): Record<string, Workflow> {
   const workflows = tracked(
     repository,
     '.github/workflows/*.yml',
     '.github/workflows/*.yaml',
   )
-  const workflowRuns: string[] = JSON.parse(
+  return JSON.parse(
     execFileSync(
       'ruby',
       [
         '-rjson',
         '-ryaml',
         '-e',
-        "puts JSON.generate(ARGV.flat_map { |file| YAML.safe_load_file(file, aliases: true).fetch('jobs').values.flat_map { |job| job.fetch('steps', []).filter_map { |step| step['run'] } } })",
+        'puts JSON.generate(ARGV.to_h { |file| [File.basename(file), YAML.safe_load_file(file, aliases: true)] })',
         ...workflows,
       ],
       { cwd: repository, encoding: 'utf8', windowsHide: true },
+    ),
+  )
+}
+
+test('every hosted job queues in one of the add-on’s two slots', () => {
+  const slots = new Set()
+  for (const [file, workflow] of Object.entries(readWorkflows())) {
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      const name = file + ':' + id
+      assert(job.concurrency, name + ' must have a job-level slot')
+      const { group, queue, 'cancel-in-progress': cancel } = job.concurrency
+      assert.match(group, /^wasalx-slot-0[12]$/u, name)
+      assert.equal(queue, 'max', name)
+      assert.equal(cancel, false, name)
+      slots.add(group)
+    }
+  }
+  assert.equal(slots.size, 2)
+})
+
+test('workflow concurrency supersedes only runs of the same pull request', () => {
+  for (const [file, workflow] of Object.entries(readWorkflows())) {
+    const name = file.replace(/\.ya?ml$/u, '')
+    assert.deepEqual(
+      workflow.concurrency,
+      {
+        group:
+          'wasalx-run-' +
+          name +
+          "-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}",
+        'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+      },
+      file,
+    )
+  }
+})
+
+function ciOwnedTests() {
+  const workflowRuns = Object.values(readWorkflows()).flatMap(({ jobs }) =>
+    Object.values(jobs).flatMap(({ steps }) =>
+      (steps ?? []).flatMap(({ run }) => (run ? [run] : [])),
     ),
   )
   const ciCommands = workflowRuns.flatMap((run) =>
