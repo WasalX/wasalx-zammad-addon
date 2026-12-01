@@ -73,6 +73,8 @@ type Workflow = {
         'cancel-in-progress': boolean
       }
       if?: string
+      strategy?: { matrix: { language: string[] } }
+      'timeout-minutes'?: number
       needs?: string[]
       outputs?: Record<string, string>
       'continue-on-error'?: boolean
@@ -123,6 +125,20 @@ test('every hosted job queues in one of the add-on’s two slots', () => {
     }
   }
   assert.equal(slots.size, 2)
+})
+
+test('CodeQL languages share slot 02 within the two-slot cap', () => {
+  const analyze = readWorkflows()['codeql.yml']?.jobs.analyze
+  assert(analyze, 'CodeQL analysis job is missing')
+  assert.equal(analyze.concurrency?.group, 'wasalx-slot-02')
+  assert.deepEqual(analyze.strategy?.matrix.language, [
+    'actions',
+    'javascript-typescript',
+    'python',
+    'ruby',
+  ])
+  const { codeql } = JSON.parse(read('.github/ci-timings.json'))
+  assert.equal(analyze['timeout-minutes'], Math.ceil(codeql.p95_minutes * 1.25))
 })
 
 test('workflow concurrency supersedes only runs of the same pull request', () => {
