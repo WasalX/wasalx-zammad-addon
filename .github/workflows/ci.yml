@@ -205,7 +205,7 @@ jobs:
       queue: max
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 5
     permissions: {contents: read}
     continue-on-error: true
     outputs:
@@ -226,6 +226,8 @@ jobs:
       - *install-ruby
       - *restore-source-hook-cache
       - name: Report existing files flagged by source hooks
+        timeout-minutes: 2
+        continue-on-error: true
         run: python3 -B scripts/check-source-style.py report
 
   ci-gate:
@@ -236,7 +238,7 @@ jobs:
     if: always()
     needs: [checks, pr-checks]
     runs-on: ubuntu-slim
-    timeout-minutes: 1
+    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
@@ -263,6 +265,30 @@ jobs:
         run: |
           [[ "$REVIEW_BASE" =~ ^[0-9a-f]{40}$ ]]
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          review_gh=$(command -v gh)
+          export REVIEW_GH="$review_gh"
+          retry_dir=$(mktemp -d "$RUNNER_TEMP/review-api.XXXXXX")
+          trap 'rm -rf -- "$retry_dir"' EXIT
+          cat > "$retry_dir/gh" <<'BASH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          response=$(mktemp)
+          trap 'rm -f -- "$response"' EXIT
+          # Leave time for backoff and termination inside the verifier's 20s API limit.
+          for limit in 5s 11s; do
+            if timeout --kill-after=1s "$limit" "$REVIEW_GH" "$@" > "$response"; then
+              cat "$response"
+              exit 0
+            else
+              status=$?
+            fi
+            printf 'Review API read failed (exit %s, limit %s).\n' "$status" "$limit" >&2
+            if [[ "$limit" == 5s ]]; then sleep 1; fi
+          done
+          exit "$status"
+          BASH
+          chmod +x "$retry_dir/gh"
+          export PATH="$retry_dir:$PATH"
           review_files() {
             timeout --kill-after=1s 20s gh api "repos/$GITHUB_REPOSITORY/contents/.github?ref=$1" --jq '
               [.[] | select(.name == "critical-paths.json" or .name == "critical-review.py") |

@@ -20,9 +20,11 @@ The PR run requires an allowed opener in the `checks` job. The repository Action
 
 The [CI workflow](.github/workflows/ci.yml) restores the pnpm store before installing PR dependencies. A main push saves the store when the exact key is missing. A newer run cancels an older run for the same PR. Main and merge-queue runs have independent concurrency groups.
 
-The add-on's two job slots follow the [WasalX hosted job cap](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#hosted-job-cap), including the queue overflow and daily measurement rules. On PRs, `checks` and `pr-checks` each use one slot. The gate runs on the checks slot after both jobs finish. [CodeQL](.github/workflows/codeql.yml) queues its four language jobs on slot 02, keeping the checks and merge-group gate on slot 01. CodeQL uses the default query suite on PRs, main pushes, and a weekly schedule.
+The add-on's two job slots follow the [WasalX hosted job cap](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#hosted-job-cap), including the queue overflow and daily measurement rules. On PRs, `checks` and `pr-checks` each use one slot. The gate runs on the checks slot after both jobs finish.
 
-The [job timing sample](.github/ci-timings.json) uses successful first-attempt PR, main-push, and merge-queue runs before the two PR-only jobs were combined. The original dependency-review and source-style-report timings inform the combined job's budget. The managed CodeQL sample sets the initial analysis budget.
+The [job timing sample](.github/ci-timings.json) covers first-attempt PR, main-push, and merge-queue runs on the combined layout. The advisory source-style report has its own timeout. The job reserves time for dependency review, cold setup and the full report budget. The review gate bounds each GitHub API read, including one retry with backoff, inside the verifier's deadline.
+
+[CodeQL](.github/workflows/codeql.yml) queues its four language jobs on slot 02, keeping the checks and merge-group gate on slot 01. CodeQL uses the default query suite on PRs, main pushes, and a weekly schedule. A PR can change its own CodeQL workflow, so changes under `.github/workflows/**` require an exact-head reviewer GO. The managed CodeQL sample sets the initial analysis budget.
 
 ## Deviations
 

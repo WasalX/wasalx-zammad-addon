@@ -20,10 +20,9 @@ jobs:
       group: wasalx-slot-02
       cancel-in-progress: false
       queue: max
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
-      actions: read
       contents: read
       security-events: write
     strategy:
