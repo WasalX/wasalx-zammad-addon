@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -72,7 +72,18 @@ type Workflow = {
         queue: string
         'cancel-in-progress': boolean
       }
-      steps?: Array<{ run?: string }>
+      if?: string
+      needs?: string[]
+      outputs?: Record<string, string>
+      'continue-on-error'?: boolean
+      steps?: Array<{
+        id?: string
+        name?: string
+        run?: string
+        with?: Record<string, unknown>
+        'timeout-minutes'?: number
+        'continue-on-error'?: boolean
+      }>
     }
   >
 }
@@ -128,6 +139,68 @@ test('workflow concurrency supersedes only runs of the same pull request', () =>
       },
       file,
     )
+  }
+})
+
+test('PR work starts with one job on each slot', () => {
+  const { jobs } = readWorkflows()['ci.yml']
+  const initialJobs = Object.values(jobs).filter((job) => !job.needs)
+  assert.deepEqual(initialJobs.map((job) => job.concurrency?.group).sort(), [
+    'wasalx-slot-01',
+    'wasalx-slot-02',
+  ])
+  assert.equal(jobs['pr-checks'].if, "github.event_name == 'pull_request'")
+  assert.deepEqual(jobs['ci-gate'].needs, ['checks', 'pr-checks'])
+})
+
+test('the gate requires dependency review independently of the advisory report', () => {
+  const { jobs } = readWorkflows()['ci.yml']
+  const prChecks = jobs['pr-checks']
+  assert(prChecks, 'combined PR job is missing')
+  assert.equal(prChecks['continue-on-error'], true)
+  assert.equal(prChecks.steps?.[0].id, 'dependency-review')
+  assert.equal(prChecks.steps?.[0]['continue-on-error'], true)
+  assert.equal(prChecks.steps?.[0]['timeout-minutes'], 1)
+  assert.deepEqual(prChecks.steps?.[0].with, { 'fail-on-severity': 'high' })
+  assert.equal(
+    prChecks.outputs?.['dependency-review'],
+    '${{ steps.dependency-review.outcome }}',
+  )
+  assert.equal(
+    prChecks.steps?.at(-1)?.run?.trim(),
+    'python3 -B scripts/check-source-style.py report',
+  )
+
+  const gate = jobs['ci-gate'].steps?.find(
+    (step) => step.name === 'Require checks and applicable dependency review',
+  )
+  assert(gate?.run)
+  const cases = [
+    ['pull_request', 'success', 'success', 'success', 0],
+    ['pull_request', 'success', 'failure', 'success', 0],
+    ['pull_request', 'failure', 'success', 'success', 1],
+    ['pull_request', 'success', 'success', 'failure', 1],
+    ['pull_request', 'success', 'success', 'skipped', 1],
+    ['pull_request', 'success', 'success', '', 1],
+    ['pull_request', 'success', 'skipped', '', 1],
+    ['pull_request', 'success', 'cancelled', 'success', 1],
+    ['push', 'success', 'skipped', '', 0],
+    ['merge_group', 'success', 'skipped', '', 0],
+    ['merge_group', 'success', 'success', 'success', 1],
+  ] as const
+  for (const [event, checks, pr, review, expected] of cases) {
+    const result = spawnSync('bash', ['-c', gate.run], {
+      env: {
+        ...process.env,
+        EVENT: event,
+        CHECKS: checks,
+        PR_CHECKS: pr,
+        DEPENDENCY_REVIEW: review,
+      },
+      encoding: 'utf8',
+      windowsHide: true,
+    })
+    assert.equal(result.status, expected, [event, checks, pr, review].join(':'))
   }
 })
 

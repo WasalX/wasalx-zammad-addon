@@ -15,20 +15,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  dependency-review:
-    concurrency:
-      group: wasalx-slot-02
-      cancel-in-progress: false
-      queue: max
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 1
-    permissions: {contents: read}
-    steps:
-      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
-        with:
-          fail-on-severity: high
-
   checks:
     concurrency:
       group: wasalx-slot-01
@@ -212,7 +198,7 @@ jobs:
           unset GH_TOKEN
           timeout 5s node scripts/pr-size.mjs "$merge_base" "$PR_HEAD"
 
-  source-style-report:
+  pr-checks:
     concurrency:
       group: wasalx-slot-02
       cancel-in-progress: false
@@ -220,8 +206,18 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    permissions: {contents: read}
     continue-on-error: true
+    outputs:
+      dependency-review: ${{ steps.dependency-review.outcome }}
     steps:
+      # ci-gate checks the raw outcome so the advisory report can run after a failed review.
+      - id: dependency-review
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
       - *checkout-source
       - *setup-node
       - *enable-pnpm
@@ -238,7 +234,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     if: always()
-    needs: [checks, dependency-review]
+    needs: [checks, pr-checks]
     runs-on: ubuntu-slim
     timeout-minutes: 1
     permissions:
@@ -249,12 +245,14 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           CHECKS: ${{ needs.checks.result }}
-          REVIEW: ${{ needs.dependency-review.result }}
+          PR_CHECKS: ${{ needs.pr-checks.result }}
+          DEPENDENCY_REVIEW: ${{ needs.pr-checks.outputs.dependency-review }}
         run: |
-          case "$EVENT:$CHECKS:$REVIEW" in
-            pull_request:success:success|push:success:skipped|merge_group:success:skipped) exit 0 ;;
+          case "$EVENT:$CHECKS:$PR_CHECKS:$DEPENDENCY_REVIEW" in
+            pull_request:success:success:success|pull_request:success:failure:success) exit 0 ;;
+            push:success:skipped:|merge_group:success:skipped:) exit 0 ;;
           esac
-          echo "Unexpected CI results for $EVENT: checks=$CHECKS, dependency-review=$REVIEW" >&2
+          echo "Unexpected CI results for $EVENT: checks=$CHECKS, pr-checks=$PR_CHECKS, dependency-review=$DEPENDENCY_REVIEW" >&2
           exit 1
       - name: Require the critical-path review verdict
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
