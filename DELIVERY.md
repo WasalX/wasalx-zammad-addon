@@ -24,7 +24,7 @@ The add-on's two job slots follow the [WasalX hosted job cap](https://github.com
 
 The [job timing sample](.github/ci-timings.json) covers first-attempt PR, main-push, and merge-queue runs on the combined layout. The advisory source-style report has its own timeout. The job reserves time for dependency review, cold setup and the full report budget. The review gate bounds each GitHub API read, including one retry with backoff, inside the verifier's deadline.
 
-[CodeQL](.github/workflows/codeql.yml) queues its four language jobs on slot 02, keeping the checks and merge-group gate on slot 01. CodeQL uses the default query suite on PRs, main pushes, and a weekly schedule. A PR can change its own CodeQL workflow, so changes under `.github/workflows/**` require an exact-head reviewer GO. The managed CodeQL sample sets the initial analysis budget.
+[CodeQL](.github/workflows/codeql.yml) queues Ruby and JavaScript/TypeScript on slot 01 and Actions and Python on slot 02. The gate still uses slot 01. CodeQL uses the default query suite on PRs, main pushes, and a weekly schedule. A PR can change its own CodeQL workflow, so changes under `.github/workflows/**` require an exact-head reviewer GO. The managed CodeQL sample sets the initial analysis budget.
 
 ## Deviations
 
