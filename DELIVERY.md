@@ -10,7 +10,7 @@ The `checks` job exercises the checked-in verifier through the gate step using f
 
 ## Source checks
 
-The `checks` job runs the [source hooks](.pre-commit-config.yaml) for added and modified source files. Prettier checks JavaScript, TypeScript, Vue, and CSS. Oxlint lints JavaScript, TypeScript, and Vue. Stylelint lints standalone CSS and Vue style blocks. Ruff formats and lints Python with the same pinned hooks and default rules as the platform. RuboCop checks the Ruby Layout, Lint, and Security departments. The source hooks exclude historical snapshots, package artifacts, the upstream Zammad fixtures listed in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES), and the source-style proof fixtures. CI proves each hook accepts a good fixture and rejects a bad one. The advisory `source-style-report` job reports how many existing files each hook flags on PRs. The required `ci-gate` depends on the checks and dependency review jobs.
+The `checks` job runs the [source hooks](.pre-commit-config.yaml) for added and modified source files. Prettier checks JavaScript, TypeScript, Vue, and CSS. Oxlint lints JavaScript, TypeScript, and Vue. Stylelint lints standalone CSS and Vue style blocks. Ruff formats and lints Python with the same pinned hooks and default rules as the platform. RuboCop checks the Ruby Layout, Lint, and Security departments. The source hooks exclude historical snapshots, package artifacts, the upstream Zammad fixtures listed in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES), and the source-style proof fixtures. CI proves each hook accepts a good fixture and rejects a bad one. On PRs, `pr-checks` runs dependency review and the advisory report that counts how many existing files each source hook flags. The required `ci-gate` waits for both jobs and requires a successful dependency-review step on PRs.
 
 Run `pre-commit run --files <paths>` to check selected files locally. Use `ruff format <paths>` to format Python. Use `pre-commit run ruby-format --hook-stage manual --files <paths>` to format Ruby. If package sources change, rebuild the package using the [build commands](AGENTS.md#build-and-checks).
 
@@ -20,9 +20,9 @@ The PR run requires an allowed opener in the `checks` job. The repository Action
 
 The [CI workflow](.github/workflows/ci.yml) restores the pnpm store before installing PR dependencies. A main push saves the store when the exact key is missing. A newer run cancels an older run for the same PR. Main and merge-queue runs have independent concurrency groups.
 
-The add-on's two job slots follow the [WasalX hosted job cap](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#hosted-job-cap), including the queue overflow and daily measurement rules.
+The add-on's two job slots follow the [WasalX hosted job cap](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#hosted-job-cap), including the queue overflow and daily measurement rules. On PRs, `checks` and `pr-checks` each use one slot. The gate runs on the checks slot after both jobs finish.
 
-The [job timing sample](.github/ci-timings.json) uses successful first-attempt PR, main-push, and merge-queue runs on the current CI layout. Each job uses the highest p95 of its applicable events.
+The [job timing sample](.github/ci-timings.json) uses successful first-attempt PR, main-push, and merge-queue runs before the two PR-only jobs were combined. The original dependency-review and source-style-report timings inform the combined job's budget.
 
 ## Deviations
 
