@@ -109,7 +109,7 @@ jobs:
           version=$(ruby -e 'print RUBY_VERSION')
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - name: Test the PR opener and critical review rules
-        run: node --test tests/ci-pr-opener.test.ts tests/ci-critical-review.test.ts
+        run: node --test tests/ci-pr-opener.test.ts tests/ci-critical-review.test.ts tests/pr-size.test.mjs
       - name: Fetch platform test contracts
         run: |
           # The package suite uses platform-owned contract inputs.
@@ -183,6 +183,25 @@ jobs:
           ruby tests/zammad-redis-tls.test.rb
       - run: pnpm run test:components --maxWorkers=4 --no-file-parallelism
       - run: pnpm --filter @wasalx/zammad-frontend-test run typecheck
+
+      - name: Report pull request size
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! merge_base=$(git merge-base "$PR_BASE" "$PR_HEAD"); then
+            # The shallow PR checkout may not contain the common ancestor.
+            merge_base=$(timeout 6s gh api "repos/$GITHUB_REPOSITORY/compare/$PR_BASE...$PR_HEAD?per_page=1" --jq .merge_base_commit.sha)
+            [[ "$merge_base" =~ ^[0-9a-f]{40}$ ]]
+            if ! git cat-file -e "$merge_base^{commit}"; then
+              timeout 8s git fetch --no-tags --depth=1 origin "$merge_base"
+            fi
+          fi
+          unset GH_TOKEN
+          timeout 5s node scripts/pr-size.mjs "$merge_base" "$PR_HEAD"
 
   source-style-report:
     if: github.event_name == 'pull_request'
