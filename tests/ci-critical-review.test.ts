@@ -94,9 +94,8 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
     { mode: 0o755 },
   )
 
-  writeFileSync(join(directory, 'sleep'), '#!/usr/bin/env bash\n[[ "$*" == 1 ]]\n', {
-    mode: 0o755,
-  })
+  const sleepScript = '#!/usr/bin/env bash\n[[ "$*" == 1 ]]\n'
+  writeFileSync(join(directory, 'sleep'), sleepScript, { mode: 0o755 })
   const base = 'a'.repeat(40)
   const head = 'b'.repeat(40)
   const candidate = 'c'.repeat(40)
