@@ -73,6 +73,10 @@ type Workflow = {
         'cancel-in-progress': boolean
       }
       if?: string
+      strategy?: {
+        matrix: { include?: Array<{ language: string; slot: string }> }
+      }
+      'timeout-minutes'?: number
       needs?: string[]
       outputs?: Record<string, string>
       'continue-on-error'?: boolean
@@ -116,13 +120,36 @@ test('every hosted job queues in one of the add-on’s two slots', () => {
       const name = file + ':' + id
       assert(job.concurrency, name + ' must have a job-level slot')
       const { group, queue, 'cancel-in-progress': cancel } = job.concurrency
-      assert.match(group, /^wasalx-slot-0[12]$/u, name)
       assert.equal(queue, 'max', name)
       assert.equal(cancel, false, name)
-      slots.add(group)
+      const groups =
+        group === '${{ matrix.slot }}'
+          ? job.strategy?.matrix.include?.map(({ slot }) => slot)
+          : [group]
+      assert(groups?.length, name + ' must declare hosted slots')
+      for (const slot of groups) {
+        assert.match(slot, /^wasalx-slot-0[12]$/u, name)
+        slots.add(slot)
+      }
     }
   }
   assert.equal(slots.size, 2)
+})
+
+test('CodeQL splits the four languages across the two add-on slots', () => {
+  const analyze = readWorkflows()['codeql.yml']?.jobs.analyze
+  assert(analyze, 'CodeQL analysis job is missing')
+  assert.equal(analyze.concurrency?.group, '${{ matrix.slot }}')
+  assert.deepEqual(analyze.strategy?.matrix, {
+    include: [
+      { language: 'ruby', slot: 'wasalx-slot-01' },
+      { language: 'javascript-typescript', slot: 'wasalx-slot-01' },
+      { language: 'actions', slot: 'wasalx-slot-02' },
+      { language: 'python', slot: 'wasalx-slot-02' },
+    ],
+  })
+  const { codeql } = JSON.parse(read('.github/ci-timings.json'))
+  assert.equal(analyze['timeout-minutes'], Math.ceil(codeql.p95_minutes * 1.25))
 })
 
 test('workflow concurrency supersedes only runs of the same pull request', () => {

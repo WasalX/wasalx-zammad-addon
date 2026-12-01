@@ -4,6 +4,14 @@
   "runs": 3,
   "first_run": 46735489048,
   "last_run": 46743292953,
+  "codeql": {
+    "measured_at": "2026-12-01",
+    "workflow": "dynamic/github-code-scanning/codeql",
+    "runs": 10,
+    "first_run": 46723421434,
+    "last_run": 46743291886,
+    "p95_minutes": 1.6667
+  },
   "jobs": {
     "checks": {
       "runs": 3,
