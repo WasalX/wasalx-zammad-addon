@@ -20,6 +20,8 @@ The PR run requires an allowed opener in the `checks` job. The repository Action
 
 The [CI workflow](.github/workflows/ci.yml) restores the pnpm store before installing PR dependencies. A main push saves the store when the exact key is missing. A newer run cancels an older run for the same PR. Main and merge-queue runs have independent concurrency groups.
 
+The add-on's two job slots follow the [WasalX hosted job cap](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#hosted-job-cap), including the queue overflow and daily measurement rules.
+
 The [job timing sample](.github/ci-timings.json) uses successful first-attempt PR, main-push, and merge-queue runs on the current CI layout. Each job uses the highest p95 of its applicable events.
 
 ## Deviations
