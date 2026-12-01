@@ -140,6 +140,7 @@ module Wasalx
         team_name: Group.find_by(id: channel.group_id)&.name,
         inbound_credential_configured: inbound[:password].present?, outbound_credential_configured: outbound[:password].present?,
         verification: state, verification_operation_id: verification['operation_id'], verification_version: verification['version'],
+        verification_completed_at: state == 'VERIFIED' ? verification['checked_at'] : nil,
         config: { email: address&.email.to_s, name: address&.name.to_s, team_id: channel.group_id.to_s,
           inbound: { host: inbound[:host].to_s, port: inbound[:port].to_i, user: inbound[:user].to_s, folder: inbound[:folder].presence || 'INBOX', security: inbound[:ssl] == 'starttls' ? 'STARTTLS' : 'TLS' },
           outbound: { host: outbound[:host].to_s, port: outbound[:port].to_i, user: outbound[:user].to_s, security: outbound[:ssl] == true ? 'TLS' : 'STARTTLS' } } }
