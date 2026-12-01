@@ -15,9 +15,14 @@ end
 class Object
   def blank?; respond_to?(:empty?) ? empty? : !self; end
   def present?; !blank?; end
+  def presence; self if present?; end
 end
 class Hash
   def deep_dup; Marshal.load(Marshal.dump(self)); end
+
+  def deep_stringify_keys
+    transform_keys(&:to_s).transform_values { |value| value.is_a?(Hash) ? value.deep_stringify_keys : value }
+  end
 end
 class String
   def blank?; strip.empty?; end
@@ -32,7 +37,7 @@ module Wasalx
 end
 module StorageFixture
   class << self
-    attr_accessor :rows, :receipts, :error, :depth, :rollbacks
+    attr_accessor :rows, :receipts, :error, :depth, :rollbacks, :mailbox
   end
 end
 module Transaction
@@ -55,10 +60,16 @@ class EmptyStorageRelation
   def not(*); self; end
   def any?; false; end
   def exists?; false; end
+  def order(*); self; end
+  def first; nil; end
+  def pluck(*); []; end
+  def pick(*); nil; end
 end
 class Group
   def self.lock; self; end
   def self.find(*); OpenStruct.new(id: 1, active: true); end
+  def self.find_by(**); nil; end
+  def self.where(*); EmptyStorageRelation.new; end
 end
 class EmailAddress
   def self.where(*); EmptyStorageRelation.new; end
@@ -66,6 +77,14 @@ end
 class Channel
   attr_accessor :preferences, :options, :active, :group, :updated_by_id
   def self.where(*); EmptyStorageRelation.new; end
+
+  def self.find_by!(id:, area:)
+    mailbox = StorageFixture.mailbox
+    raise ActiveRecord::RecordNotFound unless mailbox&.id == id && area == 'Email::Account'
+
+    mailbox
+  end
+
   def self.connection
     @connection ||= Object.new.tap { |value| value.define_singleton_method(:execute) { |_sql| nil } }
   end
@@ -93,6 +112,7 @@ class MailboxStorageContractTest < Minitest::Test
   def setup
     StorageFixture.rows = []
     StorageFixture.receipts = []
+    StorageFixture.mailbox = nil
     StorageFixture.depth = StorageFixture.rollbacks = 0
     @prior = ENV.values_at('WASALX_MAIL_ALLOWED_HOSTS', 'WASALX_SERVICE_JWT_SECRET')
     ENV['WASALX_MAIL_ALLOWED_HOSTS'] = 'mail.fixture.test'
@@ -114,6 +134,21 @@ class MailboxStorageContractTest < Minitest::Test
   def invoke(envelope = @envelope)
     Wasalx::PortalMailboxAdministration.new(actor: @actor, envelope: envelope, authorizer: -> { @actor }).call
   end
+
+  def test_mailbox_show_exposes_checked_at_only_when_verified
+    checked_at = '2026-11-28T23:30:00.123456Z'
+    verification = { 'state' => 'VERIFIED', 'checked_at' => checked_at }
+    StorageFixture.mailbox = OpenStruct.new(
+      id: 1, group_id: 1, active: false, options: {}, preferences: { 'wasalx_mail_verification' => verification }
+    )
+    envelope = @envelope.merge('operation' => 'MAILBOX_SHOW', 'input' => { 'mailbox_id' => '1' })
+
+    assert_equal checked_at, invoke(envelope)[:verification_completed_at]
+
+    verification['state'] = 'UNKNOWN'
+    assert_nil invoke(envelope).fetch(:verification_completed_at)
+  end
+
   def test_real_mutation_boundary_rolls_back_and_redacts_storage_errors_without_terminal_proof
     [ActiveRecord::StatementInvalid, ActiveRecord::RecordInvalid].each do |error_class|
       StorageFixture.error = error_class.new('SyntheticCredential in native database detail')
