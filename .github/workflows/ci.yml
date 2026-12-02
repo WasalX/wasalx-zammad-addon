@@ -4,6 +4,8 @@ on:
   pull_request:
   merge_group:
   push: {branches: [main]}
+  schedule:
+    - cron: "17 3 * * 0"
 
 permissions: {contents: read}
 
@@ -16,6 +18,7 @@ concurrency:
 
 jobs:
   checks:
+    if: github.event_name != 'schedule'
     concurrency:
       group: wasalx-slot-01
       cancel-in-progress: false
@@ -235,7 +238,7 @@ jobs:
       group: wasalx-slot-01
       cancel-in-progress: false
       queue: max
-    if: always()
+    if: always() && github.event_name != 'schedule'
     needs: [checks, pr-checks]
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -314,7 +317,7 @@ jobs:
     needs: [ci-gate]
     if: >-
       ${{ !cancelled() &&
-      (github.event_name == 'push' ||
+      (github.event_name == 'schedule' || github.event_name == 'push' ||
       (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
     permissions:
       contents: read

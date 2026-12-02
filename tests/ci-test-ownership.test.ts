@@ -151,14 +151,10 @@ test('CodeQL enters the add-on slots after the CI gate', () => {
     caller.if,
     [
       '${{ !cancelled() &&',
-      "(github.event_name == 'push' ||",
+      "(github.event_name == 'schedule' || github.event_name == 'push' ||",
       "(github.event_name == 'pull_request' && github.base_ref == 'main')) }}",
     ].join(' '),
   )
-  const triggers = read('.github/workflows/codeql.yml').split('permissions:')[0]
-  assert.match(triggers, /^  workflow_call:/mu)
-  assert.match(triggers, /^  schedule:/mu)
-  assert.doesNotMatch(triggers, /^  (?:pull_request|push):/mu)
 })
 
 test('weekly CodeQL uses the same caller as PR and main-push scans', () => {
