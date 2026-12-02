@@ -205,6 +205,45 @@ test('PR work starts with one job on each slot', () => {
   assert.deepEqual(jobs['ci-gate'].needs, ['checks', 'pr-checks'])
 })
 
+test('pr-checks fits a slow dependency review and the advisory report', () => {
+  const job = readWorkflows()['ci.yml'].jobs['pr-checks']
+  const review = job.steps?.[0]['timeout-minutes']
+  const report = job.steps?.at(-1)?.['timeout-minutes']
+  assert(review && report)
+  const deadline = (job['timeout-minutes'] ?? 0) * 60
+  const observedOtherWork = 138 - 2
+  const slowReview = 50
+  assert(slowReview < review * 60)
+  assert(
+    deadline > observedOtherWork + slowReview,
+    'pr-checks must fit the observed work plus a successful 50s review (186s)',
+  )
+
+  const timings = JSON.parse(read('.github/ci-timings.json')).jobs['pr-checks']
+  const setup = timings.pre_consolidation_report.setup_p95_seconds
+  const combinedBudget = (review + report) * 60 + Math.ceil(setup * 1.25) + 5
+  assert(
+    deadline > combinedBudget,
+    'pr-checks must fit both step budgets and setup',
+  )
+})
+
+test('ci-gate fits consecutive recoverable API reads', () => {
+  const gate = readWorkflows()['ci.yml'].jobs['ci-gate']
+  const deadline = (gate['timeout-minutes'] ?? 0) * 60
+  const fourRecoveries = 4 * (5 + 1 + 10)
+  assert(
+    deadline > fourRecoveries,
+    'ci-gate must fit four successful retries and their first attempts (64s)',
+  )
+  const shellReads = 2
+  const verifierReads = 10
+  assert(
+    deadline > (shellReads + verifierReads) * 20,
+    'ci-gate must leave setup time beyond the full API read budget',
+  )
+})
+
 test('the gate requires dependency review independently of the advisory report', () => {
   const { jobs } = readWorkflows()['ci.yml']
   const prChecks = jobs['pr-checks']
