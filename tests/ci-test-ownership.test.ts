@@ -185,8 +185,20 @@ test('CodeQL splits the four languages across the two add-on slots', () => {
       { language: 'python', slot: 'wasalx-slot-02' },
     ],
   })
-  const { codeql } = JSON.parse(read('.github/ci-timings.json'))
-  assert.equal(analyze['timeout-minutes'], Math.ceil(codeql.p95_minutes * 1.25))
+  const timings = JSON.parse(read('.github/ci-timings.json'))
+  const { codeql } = timings.jobs
+  assert.equal(timings.workflow, '.github/workflows/ci.yml')
+  assert.equal(codeql.workflow, '.github/workflows/codeql.yml')
+  const seconds: Record<string, number> = codeql.p95_seconds_by_language
+  assert.deepEqual(
+    Object.keys(seconds).sort(),
+    analyze.strategy?.matrix.include?.map(({ language }) => language).sort(),
+  )
+  const durations = Object.values(seconds)
+  assert(durations.every((value) => Number.isSafeInteger(value) && value > 0))
+  const slowest = Math.max(...durations)
+  assert.equal(codeql.p95_minutes, slowest / 60)
+  assert.equal(analyze['timeout-minutes'], Math.ceil((slowest * 5) / (4 * 60)))
 })
 
 test('workflow concurrency supersedes only runs of the same pull request', () => {
