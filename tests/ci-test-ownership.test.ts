@@ -73,6 +73,7 @@ type Workflow = {
         'cancel-in-progress': boolean
       }
       if?: string
+      uses?: string
       strategy?: {
         matrix: { include?: Array<{ language: string; slot: string }> }
       }
@@ -118,6 +119,10 @@ test('every hosted job queues in one of the add-on’s two slots', () => {
   for (const [file, workflow] of Object.entries(readWorkflows())) {
     for (const [id, job] of Object.entries(workflow.jobs)) {
       const name = file + ':' + id
+      if (job.uses) {
+        assert.equal(job.concurrency, undefined, name + ' holds no runner slot')
+        continue
+      }
       assert(job.concurrency, name + ' must have a job-level slot')
       const { group, queue, 'cancel-in-progress': cancel } = job.concurrency
       assert.equal(queue, 'max', name)
@@ -134,6 +139,26 @@ test('every hosted job queues in one of the add-on’s two slots', () => {
     }
   }
   assert.equal(slots.size, 2)
+})
+
+test('CodeQL enters the add-on slots after the CI gate', () => {
+  const workflows = readWorkflows()
+  const caller = workflows['ci.yml'].jobs.codeql
+  assert(caller, 'PR and main-push CodeQL must be called by CI')
+  assert.deepEqual(caller.needs, ['ci-gate'])
+  assert.equal(caller.uses, './.github/workflows/codeql.yml')
+  assert.equal(
+    caller.if,
+    [
+      '${{ !cancelled() &&',
+      "(github.event_name == 'push' ||",
+      "(github.event_name == 'pull_request' && github.base_ref == 'main')) }}",
+    ].join(' '),
+  )
+  const triggers = read('.github/workflows/codeql.yml').split('permissions:')[0]
+  assert.match(triggers, /^  workflow_call:/mu)
+  assert.match(triggers, /^  schedule:/mu)
+  assert.doesNotMatch(triggers, /^  (?:pull_request|push):/mu)
 })
 
 test('CodeQL splits the four languages across the two add-on slots', () => {
