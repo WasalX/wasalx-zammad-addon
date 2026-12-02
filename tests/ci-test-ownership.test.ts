@@ -180,6 +180,18 @@ test('PR work starts with one job on each slot', () => {
   assert.deepEqual(jobs['ci-gate'].needs, ['checks', 'pr-checks'])
 })
 
+test('pr-checks and ci-gate use their measured job timeouts', () => {
+  const { jobs } = readWorkflows()['ci.yml']
+  const timings = JSON.parse(read('.github/ci-timings.json')).jobs
+  for (const id of ['pr-checks', 'ci-gate']) {
+    assert.equal(
+      jobs[id]['timeout-minutes'],
+      Math.ceil(timings[id].p95_minutes * 1.25),
+      id,
+    )
+  }
+})
+
 test('the gate requires dependency review independently of the advisory report', () => {
   const { jobs } = readWorkflows()['ci.yml']
   const prChecks = jobs['pr-checks']
