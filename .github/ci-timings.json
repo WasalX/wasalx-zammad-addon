@@ -4,14 +4,6 @@
   "runs": 13,
   "first_run": 46735489048,
   "last_run": 46756161282,
-  "codeql": {
-    "measured_at": "2026-12-01",
-    "workflow": "dynamic/github-code-scanning/codeql",
-    "runs": 10,
-    "first_run": 46723421434,
-    "last_run": 46743291886,
-    "p95_minutes": 1.6667
-  },
   "jobs": {
     "checks": {
       "runs": 13,
@@ -35,6 +27,24 @@
     "ci-gate": {
       "runs": 13,
       "p95_minutes": 0.2
+    },
+    "codeql": {
+      "measured_at": "2026-12-02",
+      "workflow": ".github/workflows/codeql.yml",
+      "runs": 10,
+      "events": {
+        "pull_request": 6,
+        "push": 4
+      },
+      "first_run": 46825358374,
+      "last_run": 46885925001,
+      "p95_minutes": 1.6,
+      "p95_seconds_by_language": {
+        "ruby": 95,
+        "javascript-typescript": 96,
+        "actions": 54,
+        "python": 63
+      }
     }
   }
 }
