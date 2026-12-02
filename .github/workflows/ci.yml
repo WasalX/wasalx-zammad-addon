@@ -309,3 +309,14 @@ jobs:
               "repos/$GITHUB_REPOSITORY/contents/.github/critical-review.py?ref=$REVIEW_BASE" > "$script"
             python3 -I -B "$script"
           fi
+
+  codeql:
+    needs: [ci-gate]
+    if: >-
+      ${{ !cancelled() &&
+      (github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/codeql.yml
