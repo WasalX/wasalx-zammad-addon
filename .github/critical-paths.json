@@ -68,7 +68,9 @@
       "tests/ci-critical-review.test.ts",
       "tests/ci-pr-opener.test.ts",
       "tests/ci-test-ownership.test.ts",
-      "tests/fixtures/source-style/**"
+      "tests/fixtures/source-style/**",
+      "tests/fixtures/zammad-native-accessibility/**",
+      "zammad-upstream.json"
     ],
     "production-configuration-and-deploys": [
       "build/zammad/*.zpm",
