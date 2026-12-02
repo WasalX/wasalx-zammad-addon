@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 const root = new URL('../', import.meta.url)
 const read = (file: string) => readFileSync(new URL(file, root), 'utf8')
@@ -20,6 +27,18 @@ function workflowStep(job: string, name: string) {
     }),
   )
 }
+
+test('native accessibility fixture inventory matches its provenance manifest', () => {
+  const fixture = 'tests/fixtures/zammad-native-accessibility'
+  const fixturePath = fileURLToPath(new URL(fixture, root))
+  const frontend = join(fixturePath, 'app', 'frontend')
+  const { files } = JSON.parse(read(fixture + '/source.json'))
+  const actual = readdirSync(frontend, { recursive: true, withFileTypes: true })
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => relative(fixturePath, join(entry.parentPath, entry.name)))
+    .map((path) => path.split(sep).join('/'))
+  assert.deepEqual(actual.sort(), Object.keys(files).sort())
+})
 
 test('verifier parity ignores formatting and detects logic drift', (t) => {
   const step = workflowStep('checks', 'Check critical review verifier parity')
@@ -193,6 +212,25 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       packageSource,
       [go],
       undefined,
+      'merge_group',
+    ],
+    [
+      'Zammad compatibility pin without a GO',
+      'zammad-upstream.json',
+      [],
+      missing,
+    ],
+    [
+      'Zammad accessibility manifest without a GO',
+      'tests/fixtures/zammad-native-accessibility/source.json',
+      [],
+      missing,
+    ],
+    [
+      'queued Zammad accessibility source without a GO',
+      'tests/fixtures/zammad-native-accessibility/app/frontend/apps/desktop/styles/tokens.css',
+      [],
+      missing,
       'merge_group',
     ],
     ['docs-only change without a GO', 'README.md', []],
