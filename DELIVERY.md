@@ -22,7 +22,7 @@ The [CI workflow](.github/workflows/ci.yml) restores the pnpm store before insta
 
 The add-on's two job slots follow the [WasalX hosted job cap](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#hosted-job-cap), including the queue overflow and daily measurement rules. On PRs, `checks` and `pr-checks` each use one slot. The gate runs on the checks slot after both jobs finish.
 
-The [job timing sample](.github/ci-timings.json) covers first-attempt PR, main-push, and merge-queue runs on the combined layout. The advisory source-style report has its own timeout. The `pr-checks` job timeout covers the measured combined job duration, including dependency review, setup and reporting. The review gate bounds each GitHub API read, including one retry with backoff, inside the verifier's deadline.
+The [job timing sample](.github/ci-timings.json) covers first-attempt PR, main-push, and merge-queue runs on the combined layout. The advisory source-style report has its own timeout. The job reserves time for dependency review, cold setup and the full report budget. The review gate bounds each GitHub API read, including one retry with backoff, inside the verifier's deadline.
 
 [CodeQL](.github/workflows/codeql.yml) queues Ruby and JavaScript/TypeScript on slot 01 and Actions and Python on slot 02. PR and main-push CI call CodeQL after `ci-gate` finishes, including when the gate fails. The weekly schedule runs separately. Scans from other runs can still hold either slot. CodeQL uses the default query suite on PRs, main pushes, and a weekly schedule. A PR can change its own CodeQL workflow, so changes under `.github/workflows/**` require an exact-head reviewer GO. The managed CodeQL sample sets the initial analysis budget.
 
@@ -30,5 +30,6 @@ The [job timing sample](.github/ci-timings.json) covers first-attempt PR, main-p
 
 | Rule | Reason | Review date |
 |---|---|---|
+| Engineering standard §4 job timeout formula | Keep the existing 5-minute caps for `pr-checks` and `ci-gate`. PR checks can use 247 s across the two step limits, the measured cold setup with margin, and cleanup. The gate can use 240 s across two shell and ten verifier reads before setup and processing. All seven PR gates in the combined-layout sample failed before completing a successful review. [Combined timing evidence](https://github.com/WasalX/wasalx-zammad-addon/pull/107#issuecomment-7344999836) | 2026-12-08 |
 | Engineering standard §4 PR feedback p95 | Run creation to gate result was 259 s at p95 across 77 first-attempt PR runs and 614 s on the current layout (17 runs). In the slowest run, `checks` and `ci-gate` waited 256 s and 287 s for hosted runners. Both dependency caches hit. [Slowest run](https://github.com/WasalX/wasalx-zammad-addon/actions/runs/45861568621) | 2026-12-08 |
 | Engineering standard §4 PR time to mergeable | The 25 November 2026 sample measures job phases. It has incomplete PR trigger coverage, lacks CodeQL completion timestamps, and cannot verify historical ruleset applicability. [Measurement and coverage](https://github.com/WasalX/wasalx-zammad-addon/issues/18#issuecomment-7154796227) | 2026-12-08 |
