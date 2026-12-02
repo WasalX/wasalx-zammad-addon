@@ -163,21 +163,18 @@ test('CodeQL enters the add-on slots after the CI gate', () => {
 
 test('weekly CodeQL uses the same caller as PR and main-push scans', () => {
   const ciTriggers = read('.github/workflows/ci.yml').split('permissions:')[0]
-  const codeqlTriggers = read('.github/workflows/codeql.yml').split('permissions:')[0]
+  const callee = read('.github/workflows/codeql.yml').split('permissions:')[0]
   assert.match(
     ciTriggers,
     /^  schedule:\r?\n    - cron: "17 3 \* \* 0"\r?$/mu,
     'the weekly trigger must live in the CI caller',
   )
-  assert.match(codeqlTriggers, /^  workflow_call:/mu)
-  assert.doesNotMatch(codeqlTriggers, /^  (?:schedule|pull_request|push):/mu)
+  assert.match(callee, /^  workflow_call:/mu)
+  assert.doesNotMatch(callee, /^  (?:schedule|pull_request|push):/mu)
 
-  const { jobs } = readWorkflows()['ci.yml']
-  assert.equal(jobs.checks.if, "github.event_name != 'schedule'")
-  assert.equal(
-    jobs['ci-gate'].if,
-    "always() && github.event_name != 'schedule'",
-  )
+  const { checks, 'ci-gate': gate } = readWorkflows()['ci.yml'].jobs
+  assert.equal(checks.if, "github.event_name != 'schedule'")
+  assert.equal(gate.if, "always() && github.event_name != 'schedule'")
 })
 
 test('CodeQL splits the four languages across the two add-on slots', () => {
