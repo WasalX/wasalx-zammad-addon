@@ -11,10 +11,6 @@ concurrency:
 
 jobs:
   analyze:
-    concurrency:
-      group: ${{ matrix.slot }}
-      cancel-in-progress: false
-      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:
@@ -23,15 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - language: ruby
-            slot: wasalx-slot-01
-          - language: javascript-typescript
-            slot: wasalx-slot-01
-          - language: actions
-            slot: wasalx-slot-02
-          - language: python
-            slot: wasalx-slot-02
+        language: [ruby, javascript-typescript, actions, python]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
