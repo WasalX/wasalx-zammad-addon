@@ -67,15 +67,11 @@ type Workflow = {
   jobs: Record<
     string,
     {
-      concurrency?: {
-        group: string
-        queue: string
-        'cancel-in-progress': boolean
-      }
+      concurrency?: unknown
       if?: string
       uses?: string
       strategy?: {
-        matrix: { include?: Array<{ language: string; slot: string }> }
+        matrix: { language: string[] }
       }
       'timeout-minutes'?: number
       needs?: string[]
@@ -114,34 +110,19 @@ function readWorkflows(): Record<string, Workflow> {
   )
 }
 
-test('every hosted job queues in one of the add-on’s two slots', () => {
-  const slots = new Set()
+test('jobs use GitHub’s hosted-runner queue', () => {
   for (const [file, workflow] of Object.entries(readWorkflows())) {
     for (const [id, job] of Object.entries(workflow.jobs)) {
-      const name = file + ':' + id
-      if (job.uses) {
-        assert.equal(job.concurrency, undefined, name + ' holds no runner slot')
-        continue
-      }
-      assert(job.concurrency, name + ' must have a job-level slot')
-      const { group, queue, 'cancel-in-progress': cancel } = job.concurrency
-      assert.equal(queue, 'max', name)
-      assert.equal(cancel, false, name)
-      const groups =
-        group === '${{ matrix.slot }}'
-          ? job.strategy?.matrix.include?.map(({ slot }) => slot)
-          : [group]
-      assert(groups?.length, name + ' must declare hosted slots')
-      for (const slot of groups) {
-        assert.match(slot, /^wasalx-slot-0[12]$/u, name)
-        slots.add(slot)
-      }
+      assert.equal(
+        job.concurrency,
+        undefined,
+        file + ':' + id + ' must use GitHub’s hosted-runner queue',
+      )
     }
   }
-  assert.equal(slots.size, 2)
 })
 
-test('CodeQL enters the add-on slots after the CI gate', () => {
+test('CI calls CodeQL after the gate', () => {
   const workflows = readWorkflows()
   const caller = workflows['ci.yml'].jobs.codeql
   assert(caller, 'PR and main-push CodeQL must be called by CI')
@@ -173,18 +154,15 @@ test('weekly CodeQL uses the same caller as PR and main-push scans', () => {
   assert.equal(gate.if, "always() && github.event_name != 'schedule'")
 })
 
-test('CodeQL splits the four languages across the two add-on slots', () => {
+test('CodeQL scans four languages within its measured budget', () => {
   const analyze = readWorkflows()['codeql.yml']?.jobs.analyze
   assert(analyze, 'CodeQL analysis job is missing')
-  assert.equal(analyze.concurrency?.group, '${{ matrix.slot }}')
-  assert.deepEqual(analyze.strategy?.matrix, {
-    include: [
-      { language: 'ruby', slot: 'wasalx-slot-01' },
-      { language: 'javascript-typescript', slot: 'wasalx-slot-01' },
-      { language: 'actions', slot: 'wasalx-slot-02' },
-      { language: 'python', slot: 'wasalx-slot-02' },
-    ],
-  })
+  assert.deepEqual(analyze.strategy?.matrix.language, [
+    'ruby',
+    'javascript-typescript',
+    'actions',
+    'python',
+  ])
   const timings = JSON.parse(read('.github/ci-timings.json'))
   const { codeql } = timings.jobs
   assert.equal(timings.workflow, '.github/workflows/ci.yml')
@@ -192,7 +170,7 @@ test('CodeQL splits the four languages across the two add-on slots', () => {
   const seconds: Record<string, number> = codeql.p95_seconds_by_language
   assert.deepEqual(
     Object.keys(seconds).sort(),
-    analyze.strategy?.matrix.include?.map(({ language }) => language).sort(),
+    analyze.strategy?.matrix.language.toSorted(),
   )
   const durations = Object.values(seconds)
   assert(durations.every((value) => Number.isSafeInteger(value) && value > 0))
@@ -218,13 +196,10 @@ test('workflow concurrency supersedes only runs of the same pull request', () =>
   }
 })
 
-test('PR work starts with one job on each slot', () => {
+test('PR checks run independently before the CI gate', () => {
   const { jobs } = readWorkflows()['ci.yml']
-  const initialJobs = Object.values(jobs).filter((job) => !job.needs)
-  assert.deepEqual(initialJobs.map((job) => job.concurrency?.group).sort(), [
-    'wasalx-slot-01',
-    'wasalx-slot-02',
-  ])
+  const initialJobs = Object.keys(jobs).filter((id) => !jobs[id].needs)
+  assert.deepEqual(initialJobs.sort(), ['checks', 'pr-checks'])
   assert.equal(jobs['pr-checks'].if, "github.event_name == 'pull_request'")
   assert.deepEqual(jobs['ci-gate'].needs, ['checks', 'pr-checks'])
 })
