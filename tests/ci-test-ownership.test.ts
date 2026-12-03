@@ -217,10 +217,13 @@ test('dependency review and the advisory report each have room for setup', () =>
   assert(reviewLimit && reportLimit)
   assert((review['timeout-minutes'] ?? 0) > reviewLimit)
 
-  const timing = JSON.parse(read('.github/ci-timings.json')).jobs['pr-checks']
+  const timing = JSON.parse(read('.github/ci-timings.json')).jobs[
+    'source-style-report'
+  ]
+  const timeout = report['timeout-minutes'] ?? 0
+  assert.equal(timeout, Math.ceil(timing.p95_minutes * 1.25))
   const setup = timing.pre_consolidation_report.setup_p95_seconds
-  const reportBudget = reportLimit * 60 + Math.ceil(setup * 1.25) + 5
-  assert((report['timeout-minutes'] ?? 0) * 60 > reportBudget)
+  assert(timeout * 60 > reportLimit * 60 + setup)
 })
 
 test('ci-gate fits consecutive recoverable API reads', () => {
