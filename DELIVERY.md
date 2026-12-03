@@ -16,6 +16,10 @@ Run `pre-commit run --files <paths>` to check selected files locally. Use `ruff 
 
 The PR run requires an allowed opener in the `checks` job. The repository Actions variable `PR_OPENER_ALLOWLIST` accepts comma- or whitespace-separated logins and defaults to the publishing App and `dependabot[bot]`. The merge-queue run skips the opener check because the PR run covers it.
 
+## Nightly checks
+
+[CI](.github/workflows/ci.yml) runs the full add-on package, Ruby contract and component suites on `main` every night. The gate also requires workflow lint, source checks and component typechecking. The nightly and manual runs check changed-source style against the previous commit. To replace a missed scheduled run, use **Run workflow** on `main`.
+
 ## CI caching and concurrency
 
 The [CI workflow](.github/workflows/ci.yml) restores the pnpm store before installing PR dependencies. A main push saves the store when the exact key is missing. A newer run cancels an older run for the same PR. Main and merge-queue runs have independent concurrency groups.
@@ -24,7 +28,7 @@ The add-on's two job slots follow the [WasalX hosted job cap](https://github.com
 
 The [job timing sample](.github/ci-timings.json) covers first-attempt PR, main-push, and merge-queue runs on the combined layout. The advisory source-style report has its own timeout. The job reserves time for dependency review, cold setup and the full report budget. The review gate bounds each GitHub API read, including one retry with backoff, inside the verifier's deadline.
 
-[CodeQL](.github/workflows/codeql.yml) queues Ruby and JavaScript/TypeScript on slot 01 and Actions and Python on slot 02. PR and main-push CI call CodeQL after `ci-gate` finishes, including when the gate fails. The weekly schedule calls the same job from [CI](.github/workflows/ci.yml), with the other jobs skipped, so all three events upload under the same CodeQL configuration per language. Scans from other runs can still hold either slot. CodeQL uses the default query suite. A PR can change its own CodeQL workflow, so changes under `.github/workflows/**` require an exact-head reviewer GO.
+[CodeQL](.github/workflows/codeql.yml) queues Ruby and JavaScript/TypeScript on slot 01 and Actions and Python on slot 02. PR and main-push CI call CodeQL after `ci-gate` finishes, including when the gate fails. The Sunday nightly also calls CodeQL from [CI](.github/workflows/ci.yml), so all three events upload under the same CodeQL configuration per language. Scans from other runs can still hold either slot. CodeQL uses the default query suite. A PR can change its own CodeQL workflow, so changes under `.github/workflows/**` require an exact-head reviewer GO.
 
 The [CodeQL timing sample](.github/ci-timings.json) records active job time from
 first-attempt CI matrices on PRs and main pushes. It counts successful scans

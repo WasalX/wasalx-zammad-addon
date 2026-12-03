@@ -6,6 +6,8 @@ on:
   push: {branches: [main]}
   schedule:
     - cron: "17 3 * * 0"
+    - cron: "17 3 * * 1-6"
+  workflow_dispatch:
 
 permissions: {contents: read}
 
@@ -18,7 +20,6 @@ concurrency:
 
 jobs:
   checks:
-    if: github.event_name != 'schedule'
     concurrency:
       group: wasalx-slot-01
       cancel-in-progress: false
@@ -130,7 +131,10 @@ jobs:
           key: pre-commit-${{ runner.os }}-${{ runner.arch }}-ruby-${{ steps.source-ruby.outputs.version }}-${{ env.PRE_COMMIT_VERSION }}-${{ hashFiles('.pre-commit-config.yaml', '.rubocop.yml') }}
       - name: Check changed source style
         env:
-          STYLE_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}
+          STYLE_BASE: >-
+            ${{ github.event_name == 'pull_request' && 'HEAD^1' ||
+                github.event.merge_group.base_sha || github.event.before ||
+                ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'HEAD^') }}
         run: |
           pipx run --spec "pre-commit==$PRE_COMMIT_VERSION" pre-commit run \
             --from-ref "$STYLE_BASE" --to-ref HEAD --show-diff-on-failure
@@ -238,7 +242,7 @@ jobs:
       group: wasalx-slot-01
       cancel-in-progress: false
       queue: max
-    if: always() && github.event_name != 'schedule'
+    if: always()
     needs: [checks, pr-checks]
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -255,7 +259,7 @@ jobs:
         run: |
           case "$EVENT:$CHECKS:$PR_CHECKS:$DEPENDENCY_REVIEW" in
             pull_request:success:success:success|pull_request:success:failure:success) exit 0 ;;
-            push:success:skipped:|merge_group:success:skipped:) exit 0 ;;
+            push:success:skipped:|merge_group:success:skipped:|schedule:success:skipped:|workflow_dispatch:success:skipped:) exit 0 ;;
           esac
           echo "Unexpected CI results for $EVENT: checks=$CHECKS, pr-checks=$PR_CHECKS, dependency-review=$DEPENDENCY_REVIEW" >&2
           exit 1
@@ -317,7 +321,7 @@ jobs:
     needs: [ci-gate]
     if: >-
       ${{ !cancelled() &&
-      (github.event_name == 'schedule' || github.event_name == 'push' ||
+      (github.event.schedule == '17 3 * * 0' || github.event_name == 'push' ||
       (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
     permissions:
       contents: read

@@ -151,26 +151,26 @@ test('CodeQL enters the add-on slots after the CI gate', () => {
     caller.if,
     [
       '${{ !cancelled() &&',
-      "(github.event_name == 'schedule' || github.event_name == 'push' ||",
+      "(github.event.schedule == '17 3 * * 0' || github.event_name == 'push' ||",
       "(github.event_name == 'pull_request' && github.base_ref == 'main')) }}",
     ].join(' '),
   )
 })
 
-test('weekly CodeQL uses the same caller as PR and main-push scans', () => {
+test('nightly checks and weekly CodeQL use the same caller as PR and main-push checks', () => {
   const ciTriggers = read('.github/workflows/ci.yml').split('permissions:')[0]
   const callee = read('.github/workflows/codeql.yml').split('permissions:')[0]
   assert.match(
     ciTriggers,
-    /^  schedule:\r?\n    - cron: "17 3 \* \* 0"\r?$/mu,
-    'the weekly trigger must live in the CI caller',
+    /^  schedule:\r?\n    - cron: "17 3 \* \* 0"\r?\n    - cron: "17 3 \* \* 1-6"\r?\n  workflow_dispatch:\r?$/mu,
+    'the CI caller must schedule the suite every night and allow a manual run',
   )
   assert.match(callee, /^  workflow_call:/mu)
   assert.doesNotMatch(callee, /^  (?:schedule|pull_request|push):/mu)
 
   const { checks, 'ci-gate': gate } = readWorkflows()['ci.yml'].jobs
-  assert.equal(checks.if, "github.event_name != 'schedule'")
-  assert.equal(gate.if, "always() && github.event_name != 'schedule'")
+  assert.equal(checks.if, undefined)
+  assert.equal(gate.if, 'always()')
 })
 
 test('CodeQL splits the four languages across the two add-on slots', () => {
@@ -304,6 +304,10 @@ test('the gate requires dependency review independently of the advisory report',
     ['push', 'success', 'skipped', '', 0],
     ['merge_group', 'success', 'skipped', '', 0],
     ['merge_group', 'success', 'success', 'success', 1],
+    ['schedule', 'success', 'skipped', '', 0],
+    ['schedule', 'failure', 'skipped', '', 1],
+    ['workflow_dispatch', 'success', 'skipped', '', 0],
+    ['workflow_dispatch', 'cancelled', 'skipped', '', 1],
   ] as const
   for (const [event, checks, pr, review, expected] of cases) {
     const result = spawnSync('bash', ['-c', gate.run], {
