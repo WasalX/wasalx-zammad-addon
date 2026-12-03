@@ -245,6 +245,10 @@ jobs:
           PR_CHECKS: ${{ needs.pr-checks.result }}
           DEPENDENCY_REVIEW: ${{ needs.pr-checks.outputs.dependency-review }}
         run: |
+          if [[ "$EVENT" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo '::error::Manual CI can run only on main.'
+            exit 1
+          fi
           case "$EVENT:$CHECKS:$PR_CHECKS:$DEPENDENCY_REVIEW" in
             pull_request:success:success:success|pull_request:success:failure:success) exit 0 ;;
             push:success:skipped:|merge_group:success:skipped:|schedule:success:skipped:|workflow_dispatch:success:skipped:) exit 0 ;;

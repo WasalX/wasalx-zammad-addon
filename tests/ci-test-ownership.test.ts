@@ -281,14 +281,18 @@ test('the gate requires dependency review independently of the advisory report',
     ['merge_group', 'success', 'success', 'success', 1],
     ['schedule', 'success', 'skipped', '', 0],
     ['schedule', 'failure', 'skipped', '', 1],
-    ['workflow_dispatch', 'success', 'skipped', '', 0],
-    ['workflow_dispatch', 'cancelled', 'skipped', '', 1],
+    ['workflow_dispatch', 'success', 'skipped', '', 0, 'refs/heads/main'],
+    ['workflow_dispatch', 'cancelled', 'skipped', '', 1, 'refs/heads/main'],
+    ['workflow_dispatch', 'success', 'skipped', '', 1, 'refs/heads/ci-example'],
+    ['workflow_dispatch', 'success', 'skipped', '', 1, 'refs/tags/example'],
+    ['workflow_dispatch', 'success', 'skipped', '', 1, ''],
   ] as const
-  for (const [event, checks, pr, review, expected] of cases) {
+  for (const [event, checks, pr, review, expected, ref] of cases) {
     const result = spawnSync('bash', ['-c', gate.run], {
       env: {
         ...process.env,
         EVENT: event,
+        GITHUB_REF: ref ?? 'refs/heads/main',
         CHECKS: checks,
         PR_CHECKS: pr,
         DEPENDENCY_REVIEW: review,
@@ -296,7 +300,7 @@ test('the gate requires dependency review independently of the advisory report',
       encoding: 'utf8',
       windowsHide: true,
     })
-    assert.equal(result.status, expected, [event, checks, pr, review].join(':'))
+    assert.equal(result.status, expected, [event, ref, checks, pr, review].join(':'))
   }
 })
 

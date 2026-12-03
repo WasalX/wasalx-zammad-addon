@@ -18,7 +18,7 @@ The PR run requires an allowed opener in the `checks` job. The repository Action
 
 ## Nightly checks
 
-[CI](.github/workflows/ci.yml) runs the full add-on package, Ruby contract and component suites on `main` every night. The gate also requires workflow lint, source checks and component typechecking. The nightly and manual runs check changed-source style against the previous commit. To replace a missed scheduled run, use **Run workflow** on `main`.
+[CI](.github/workflows/ci.yml) runs the full add-on package, Ruby contract and component suites on `main` every night. The gate also requires workflow lint, source checks and component typechecking. The nightly and manual runs check changed-source style against the previous commit. To replace a missed scheduled run, use **Run workflow** on `main`. The gate rejects manual runs on any other ref. File a Bug the same day when a nightly fails and link the run.
 
 ## CI caching and concurrency
 
