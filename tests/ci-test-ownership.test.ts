@@ -283,7 +283,7 @@ test('the gate requires dependency review independently of the advisory report',
     ['schedule', 'failure', 'skipped', '', 1],
     ['workflow_dispatch', 'success', 'skipped', '', 0, 'refs/heads/main'],
     ['workflow_dispatch', 'cancelled', 'skipped', '', 1, 'refs/heads/main'],
-    ['workflow_dispatch', 'success', 'skipped', '', 1, 'refs/heads/ci-example'],
+    ['workflow_dispatch', 'success', 'skipped', '', 1, 'refs/heads/work'],
     ['workflow_dispatch', 'success', 'skipped', '', 1, 'refs/tags/example'],
     ['workflow_dispatch', 'success', 'skipped', '', 1, ''],
   ] as const
@@ -300,7 +300,11 @@ test('the gate requires dependency review independently of the advisory report',
       encoding: 'utf8',
       windowsHide: true,
     })
-    assert.equal(result.status, expected, [event, ref, checks, pr, review].join(':'))
+    assert.equal(
+      result.status,
+      expected,
+      [event, ref, checks, pr, review].join(':'),
+    )
   }
 })
 
