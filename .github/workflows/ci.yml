@@ -200,19 +200,26 @@ jobs:
   pr-checks:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 2
     permissions: {contents: read}
     continue-on-error: true
     outputs:
       dependency-review: ${{ steps.dependency-review.outcome }}
     steps:
-      # ci-gate checks the raw outcome so the advisory report can run after a failed review.
+      # ci-gate requires the raw outcome of the dependency review.
       - id: dependency-review
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
+
+  source-style-report:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
       - *checkout-source
       - *setup-node
       - *enable-pnpm
