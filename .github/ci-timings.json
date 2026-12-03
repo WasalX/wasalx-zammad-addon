@@ -10,6 +10,17 @@
       "p95_minutes": 1.2833
     },
     "pr-checks": {
+      "measured_at": "2026-12-03",
+      "runs": 1,
+      "first_run": 47100186963,
+      "last_run": 47100186963,
+      "p95_minutes": 0.1,
+      "samples": [
+        { "run": 47100186963, "job": 144231589651, "seconds": 6 }
+      ]
+    },
+    "source-style-report": {
+      "basis": "Combined PR job p95 is the provisional upper bound. Its 141-second sample includes dependency review.",
       "runs": 7,
       "p95_minutes": 2.35,
       "samples": [

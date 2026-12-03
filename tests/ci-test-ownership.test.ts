@@ -199,32 +199,31 @@ test('workflow concurrency supersedes only runs of the same pull request', () =>
 test('PR checks run independently before the CI gate', () => {
   const { jobs } = readWorkflows()['ci.yml']
   const initialJobs = Object.keys(jobs).filter((id) => !jobs[id].needs)
-  assert.deepEqual(initialJobs.sort(), ['checks', 'pr-checks'])
+  assert.deepEqual(initialJobs.sort(), [
+    'checks',
+    'pr-checks',
+    'source-style-report',
+  ])
   assert.equal(jobs['pr-checks'].if, "github.event_name == 'pull_request'")
   assert.deepEqual(jobs['ci-gate'].needs, ['checks', 'pr-checks'])
 })
 
-test('pr-checks fits a slow dependency review and the advisory report', () => {
-  const job = readWorkflows()['ci.yml'].jobs['pr-checks']
-  const review = job.steps?.[0]['timeout-minutes']
-  const report = job.steps?.at(-1)?.['timeout-minutes']
-  assert(review && report)
-  const deadline = (job['timeout-minutes'] ?? 0) * 60
-  const observedOtherWork = 138 - 2
-  const slowReview = 50
-  assert(slowReview < review * 60)
-  assert(
-    deadline > observedOtherWork + slowReview,
-    'pr-checks must fit the observed work plus a successful 50s review (186s)',
-  )
+test('dependency review and the advisory report each have room for setup', () => {
+  const { jobs } = readWorkflows()['ci.yml']
+  const review = jobs['pr-checks']
+  const report = jobs['source-style-report']
+  const reviewLimit = review.steps?.[0]['timeout-minutes']
+  const reportLimit = report.steps?.at(-1)?.['timeout-minutes']
+  assert(reviewLimit && reportLimit)
+  assert((review['timeout-minutes'] ?? 0) > reviewLimit)
 
-  const timings = JSON.parse(read('.github/ci-timings.json')).jobs['pr-checks']
-  const setup = timings.pre_consolidation_report.setup_p95_seconds
-  const combinedBudget = (review + report) * 60 + Math.ceil(setup * 1.25) + 5
-  assert(
-    deadline > combinedBudget,
-    'pr-checks must fit both step budgets and setup',
-  )
+  const timing = JSON.parse(read('.github/ci-timings.json')).jobs[
+    'source-style-report'
+  ]
+  const timeout = report['timeout-minutes'] ?? 0
+  assert.equal(timeout, Math.ceil(timing.p95_minutes * 1.25))
+  const setup = timing.pre_consolidation_report.setup_p95_seconds
+  assert(timeout * 60 > reportLimit * 60 + setup)
 })
 
 test('ci-gate fits consecutive recoverable API reads', () => {
@@ -246,7 +245,8 @@ test('ci-gate fits consecutive recoverable API reads', () => {
 test('the gate requires dependency review independently of the advisory report', () => {
   const { jobs } = readWorkflows()['ci.yml']
   const prChecks = jobs['pr-checks']
-  assert(prChecks, 'combined PR job is missing')
+  assert(prChecks, 'dependency review job is missing')
+  assert.equal(prChecks.steps?.length, 1)
   assert.equal(prChecks['continue-on-error'], true)
   assert.equal(prChecks.steps?.[0].id, 'dependency-review')
   assert.equal(prChecks.steps?.[0]['continue-on-error'], true)
@@ -256,12 +256,16 @@ test('the gate requires dependency review independently of the advisory report',
     prChecks.outputs?.['dependency-review'],
     '${{ steps.dependency-review.outcome }}',
   )
+  const report = jobs['source-style-report']
+  assert.equal(report.if, "github.event_name == 'pull_request'")
+  assert.equal(report['continue-on-error'], true)
+  assert(!jobs['ci-gate'].needs?.includes('source-style-report'))
   assert.equal(
-    prChecks.steps?.at(-1)?.run?.trim(),
+    report.steps?.at(-1)?.run?.trim(),
     'python3 -B scripts/check-source-style.py report',
   )
-  assert.equal(prChecks.steps?.at(-1)?.['timeout-minutes'], 2)
-  assert.equal(prChecks.steps?.at(-1)?.['continue-on-error'], true)
+  assert.equal(report.steps?.at(-1)?.['timeout-minutes'], 2)
+  assert.equal(report.steps?.at(-1)?.['continue-on-error'], true)
 
   const gate = jobs['ci-gate'].steps?.find(
     (step) => step.name === 'Require checks and applicable dependency review',
