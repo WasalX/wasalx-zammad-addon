@@ -35,3 +35,12 @@
     'Fira Sans', 'Noto Sans Arabic', 'Helvetica Neue', Helvetica, Arial,
     sans-serif;
 }
+
+/* Mirror direction-bearing text marks (such as ↗) in right-to-left locales. */
+.wasalx-mirror-rtl {
+  display: inline-block;
+}
+
+[dir='rtl'] .wasalx-mirror-rtl {
+  transform: scaleX(-1);
+}
