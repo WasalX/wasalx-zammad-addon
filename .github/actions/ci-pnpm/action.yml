@@ -1,0 +1,31 @@
+name: Set up pnpm dependencies
+description: Set up Node and restore the add-on's pnpm store before a frozen install.
+
+outputs:
+  cache-hit:
+    description: Whether the exact store key was restored.
+    value: ${{ steps.store.outputs.cache-hit }}
+  cache-primary-key:
+    description: Store key used by main to save the cache.
+    value: ${{ steps.store.outputs.cache-primary-key }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with: {node-version: '24.22.3', package-manager-cache: false}
+    - name: Enable pinned pnpm
+      shell: bash
+      run: |
+        corepack enable
+        store=$(pnpm store path --silent)
+        echo "PNPM_STORE_PATH=$store" >> "$GITHUB_ENV"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: store
+      with:
+        path: ${{ env.PNPM_STORE_PATH }}
+        key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'patches/**') }}
+        restore-keys: pnpm-${{ runner.os }}-${{ runner.arch }}-
+    - name: Install Node dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile

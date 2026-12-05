@@ -1,0 +1,28 @@
+name: Tier 2 fast guard
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasalx-addon-tier-2-main
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-pnpm
+      - name: Build the add-on package
+        run: pnpm run zammad:package
+      - name: Typecheck the sidebar
+        run: pnpm --filter @wasalx/zammad-frontend-test run typecheck
+      - name: Test sidebar integration
+        run: pnpm run test:components --maxWorkers=4 --no-file-parallelism
