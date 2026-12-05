@@ -5,8 +5,7 @@ on:
   merge_group:
   push: {branches: [main]}
   schedule:
-    - cron: "17 3 * * 0"
-    - cron: "17 3 * * 1-6"
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions: {contents: read}
@@ -73,27 +72,12 @@ jobs:
               sys.exit("Add-on critical-review.py differs from the pinned platform verifier.")
           print("Add-on and pinned platform critical-review.py match.")
           PY
-      - &setup-node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with: {node-version: '24.22.3', package-manager-cache: false}
+      - &setup-pnpm
+        name: Set up pnpm dependencies
+        id: pnpm-cache
+        uses: ./.github/actions/ci-pnpm
       - name: Check source copyright headers
         run: node scripts/check-copyright-headers.mjs
-      - &enable-pnpm
-        name: Enable pinned pnpm
-        run: |
-          corepack enable
-          store=$(pnpm store path --silent)
-          echo "PNPM_STORE_PATH=$store" >> "$GITHUB_ENV"
-      - &restore-pnpm-store
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: pnpm-cache
-        with:
-          path: ${{ env.PNPM_STORE_PATH }}
-          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'patches/**') }}
-          restore-keys: pnpm-${{ runner.os }}-${{ runner.arch }}-
-      - &install-node-dependencies
-        name: Install Node dependencies
-        run: pnpm install --frozen-lockfile
       - &install-ruby
         name: Install Ruby test prerequisites
         id: source-ruby
@@ -225,10 +209,7 @@ jobs:
     continue-on-error: true
     steps:
       - *checkout-source
-      - *setup-node
-      - *enable-pnpm
-      - *restore-pnpm-store
-      - *install-node-dependencies
+      - *setup-pnpm
       - *install-ruby
       - *restore-source-hook-cache
       - name: Report existing files flagged by source hooks
@@ -320,7 +301,9 @@ jobs:
     needs: [ci-gate]
     if: >-
       ${{ !cancelled() &&
-      (github.event.schedule == '17 3 * * 0' || github.event_name == 'push' ||
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'push' ||
       (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
     permissions:
       contents: read

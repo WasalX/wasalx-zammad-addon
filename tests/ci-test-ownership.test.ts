@@ -122,28 +122,30 @@ test('jobs use GitHub’s hosted-runner queue', () => {
   }
 })
 
-test('CI calls CodeQL after the gate', () => {
+test('CI calls CodeQL after the gate on PRs, main pushes and full-suite runs', () => {
   const workflows = readWorkflows()
   const caller = workflows['ci.yml'].jobs.codeql
-  assert(caller, 'PR and main-push CodeQL must be called by CI')
+  assert(caller, 'CodeQL must be called by CI')
   assert.deepEqual(caller.needs, ['ci-gate'])
   assert.equal(caller.uses, './.github/workflows/codeql.yml')
   assert.equal(
     caller.if,
     [
       '${{ !cancelled() &&',
-      "(github.event.schedule == '17 3 * * 0' || github.event_name == 'push' ||",
+      "(github.event_name == 'schedule' ||",
+      "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||",
+      "github.event_name == 'push' ||",
       "(github.event_name == 'pull_request' && github.base_ref == 'main')) }}",
     ].join(' '),
   )
 })
 
-test('nightly checks and weekly CodeQL use the same caller as PR and main-push checks', () => {
+test('the full suite uses the PR gate workflow on an unconditional daily schedule', () => {
   const ciTriggers = read('.github/workflows/ci.yml').split('permissions:')[0]
   const callee = read('.github/workflows/codeql.yml').split('permissions:')[0]
   assert.match(
     ciTriggers,
-    /^  schedule:\r?\n    - cron: "17 3 \* \* 0"\r?\n    - cron: "17 3 \* \* 1-6"\r?\n  workflow_dispatch:\r?$/mu,
+    /^  schedule:\r?\n    - cron: "17 3 \* \* \*"\r?\n  workflow_dispatch:\r?$/mu,
     'the CI caller must schedule the suite every night and allow a manual run',
   )
   assert.match(callee, /^  workflow_call:/mu)
@@ -179,8 +181,33 @@ test('CodeQL scans four languages within its measured budget', () => {
   assert.equal(analyze['timeout-minutes'], Math.ceil((slowest * 5) / (4 * 60)))
 })
 
-test('workflow concurrency supersedes only runs of the same pull request', () => {
-  for (const [file, workflow] of Object.entries(readWorkflows())) {
+test('Tier 2 builds, typechecks and tests sidebar integration on every main push', () => {
+  const workflow = read('.github/workflows/main-fast.yml')
+  assert.match(
+    workflow,
+    /^on:\r?\n  push:\r?\n    branches: \[main\]\r?\n\r?\npermissions:/mu,
+  )
+  const guard = readWorkflows()['main-fast.yml'].jobs['build-and-test']
+  assert.equal(guard.if, undefined)
+  assert.equal(guard['continue-on-error'], undefined)
+  assert.deepEqual(
+    guard.steps?.flatMap((step) => (step.run ? [step.run] : [])),
+    [
+      'pnpm run zammad:package',
+      'pnpm --filter @wasalx/zammad-frontend-test run typecheck',
+      'pnpm run test:components --maxWorkers=4 --no-file-parallelism',
+    ],
+  )
+})
+
+test('workflow concurrency supersedes runs of the same PR and older Tier 2 main runs', () => {
+  const { 'main-fast.yml': fastGuard, ...workflows } = readWorkflows()
+  assert.deepEqual(fastGuard.concurrency, {
+    group: 'wasalx-addon-tier-2-main',
+    'cancel-in-progress': true,
+  })
+
+  for (const [file, workflow] of Object.entries(workflows)) {
     const name = file.replace(/\.ya?ml$/u, '')
     assert.deepEqual(
       workflow.concurrency,

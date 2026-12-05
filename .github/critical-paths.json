@@ -46,6 +46,7 @@
       "zammad-package/lib/wasalx/routing_configuration.rb"
     ],
     "merge-gates": [
+      ".github/actions/**",
       ".github/critical-paths.json",
       ".github/critical-review.py",
       ".github/workflows/**",
