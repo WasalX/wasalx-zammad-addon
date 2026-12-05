@@ -425,7 +425,7 @@ const { state: serviceWindowState, text: serviceWindowText } =
         class="flex min-h-10 w-full items-center justify-center rounded-md bg-[var(--wasalx-color-accent-solid)] px-3 text-sm font-medium text-white no-underline hover:bg-[var(--wasalx-color-accent-solid-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--wasalx-color-accent-focus)]"
       >
         {{ $t('Open in WasalX') }}
-        <span class="ms-2" aria-hidden="true">↗</span>
+        <span class="wasalx-mirror-rtl ms-2" aria-hidden="true">↗</span>
       </a>
     </template>
   </div>

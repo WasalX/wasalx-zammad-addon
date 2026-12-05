@@ -1390,6 +1390,27 @@ describe.each(['desktop', 'mobile'] as const)(
         expect(template.classes()).not.toContain('border-current')
       }
     })
+    test('mirrors the outbound portal mark in right-to-left locales', async () => {
+      const css = readFileSync(
+        `${process.cwd()}/../../zammad-package/app/frontend/shared/wasalx/tokens.css`,
+        'utf8',
+      )
+      expect(css).toMatch(
+        /\.wasalx-mirror-rtl \{\s*display:\s*inline-block;\s*\}/u,
+      )
+      expect(css).toMatch(
+        /\[dir='rtl'\] \.wasalx-mirror-rtl \{\s*transform:\s*scaleX\(-1\);\s*\}/u,
+      )
+      const value = panel('SENT')
+      fetchMock.mockResolvedValue(response(value) as Response)
+      const wrapper = open()
+      await flushPromises()
+      const mark = wrapper.get(`a[href="${value.portal_url}"] span`)
+      expect(mark.text()).toBe('↗')
+      expect(mark.attributes('aria-hidden')).toBe('true')
+      expect(mark.classes()).toContain('wasalx-mirror-rtl')
+      expect(mark.classes()).toContain('ms-2')
+    })
     test('does not expose operations or retries for an ordinary ticket', async () => {
       fetchMock.mockResolvedValue(response({}, 404) as Response)
       const wrapper = open()
