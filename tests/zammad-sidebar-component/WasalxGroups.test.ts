@@ -308,7 +308,10 @@ describe('WhatsApp Groups workspace', () => {
         ])
       if (path.includes('/api/v1/upload_caches/')) {
         if (init?.method === 'DELETE') return response({ success: true })
-        const file = (init?.body as FormData).get('File') as File
+        const body = init?.body
+        assert.ok(body instanceof FormData)
+        const file = body.get('File')
+        assert.ok(file instanceof File)
         return response({
           data: {
             id: 27,
@@ -866,7 +869,10 @@ describe('WhatsApp Groups workspace', () => {
       )
       .at(-1)
     assert.ok(voiceUpload)
-    const voiceFile = (voiceUpload[1]?.body as FormData).get('File') as File
+    const voiceBody = voiceUpload[1]?.body
+    assert.ok(voiceBody instanceof FormData)
+    const voiceFile = voiceBody.get('File')
+    assert.ok(voiceFile instanceof File)
     assert.equal(voiceFile.type, 'audio/webm')
     assert.ok(voiceFile.size > 0)
 
