@@ -122,7 +122,7 @@ test('jobs use GitHub’s hosted-runner queue', () => {
   }
 })
 
-test('CI calls CodeQL after the gate on PRs, main pushes and full-suite runs', () => {
+test('CI calls CodeQL after the gate on main pushes and full-suite runs', () => {
   const workflows = readWorkflows()
   const caller = workflows['ci.yml'].jobs.codeql
   assert(caller, 'CodeQL must be called by CI')
@@ -134,8 +134,7 @@ test('CI calls CodeQL after the gate on PRs, main pushes and full-suite runs', (
       '${{ !cancelled() &&',
       "(github.event_name == 'schedule' ||",
       "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||",
-      "github.event_name == 'push' ||",
-      "(github.event_name == 'pull_request' && github.base_ref == 'main')) }}",
+      "github.event_name == 'push') }}",
     ].join(' '),
   )
 })
@@ -143,6 +142,8 @@ test('CI calls CodeQL after the gate on PRs, main pushes and full-suite runs', (
 test('the full suite uses the PR gate workflow on an unconditional daily schedule', () => {
   const ciTriggers = read('.github/workflows/ci.yml').split('permissions:')[0]
   const callee = read('.github/workflows/codeql.yml').split('permissions:')[0]
+  assert.match(ciTriggers, /^  push: \{branches: \[main\]\}\r?$/mu)
+  assert.doesNotMatch(ciTriggers, /^  merge_group:/mu)
   assert.match(
     ciTriggers,
     /^  schedule:\r?\n    - cron: "17 3 \* \* \*"\r?\n  workflow_dispatch:\r?$/mu,
@@ -308,7 +309,7 @@ test('the gate requires dependency review independently of the advisory report',
     ['pull_request', 'success', 'skipped', '', 1],
     ['pull_request', 'success', 'cancelled', 'success', 1],
     ['push', 'success', 'skipped', '', 0],
-    ['merge_group', 'success', 'skipped', '', 0],
+    ['merge_group', 'success', 'skipped', '', 1],
     ['merge_group', 'success', 'success', 'success', 1],
     ['schedule', 'success', 'skipped', '', 0],
     ['schedule', 'failure', 'skipped', '', 1],
