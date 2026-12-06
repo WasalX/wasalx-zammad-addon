@@ -775,9 +775,10 @@ describe('WhatsApp Groups workspace', () => {
     expect(wrapper.text()).toContain('+13125550190')
     expect(wrapper.text()).toContain('Sent through')
 
+    vi.useFakeTimers()
     await wrapper.get('textarea').setValue('@Cus')
     await wrapper.get('textarea').trigger('input')
-    await new Promise((resolve) => setTimeout(resolve, 180))
+    await vi.advanceTimersByTimeAsync(180)
     await flushPromises()
     const mention = wrapper
       .findAll('[role="option"]')
@@ -788,6 +789,7 @@ describe('WhatsApp Groups workspace', () => {
     expect(mention.text()).not.toContain('14165550167')
     await mention.trigger('click')
     expect(wrapper.get('textarea').element.value).toBe('@12025550184 ')
+    vi.useRealTimers()
     await wrapper.get('textarea').setValue('@12025550184 please review')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
@@ -1538,6 +1540,7 @@ describe('WhatsApp Groups workspace', () => {
   })
 
   test('keeps the active keyboard mention visible within a twenty-result list', async () => {
+    vi.useFakeTimers()
     const defaultImplementation = fetchMock.getMockImplementation()
     fetchMock.mockImplementation(async (input, init) => {
       if (String(input).includes('/participants?'))
@@ -1559,7 +1562,7 @@ describe('WhatsApp Groups workspace', () => {
     const composer = wrapper.get('textarea')
     await composer.setValue('@Par')
     await composer.trigger('input')
-    await new Promise((resolve) => setTimeout(resolve, 180))
+    await vi.advanceTimersByTimeAsync(180)
     await flushPromises()
     const options = wrapper.findAll('[role="option"]')
     expect(options).toHaveLength(20)
@@ -1671,6 +1674,7 @@ describe('WhatsApp Groups workspace', () => {
   })
 
   test('keeps mention results scoped across query, close, reopen, and group switches', async () => {
+    vi.useFakeTimers()
     const participantRequests: Array<ReturnType<typeof deferred<Response>>> = []
     fetchMock.mockImplementation(async (input, init) => {
       const path = String(input)
@@ -1714,9 +1718,9 @@ describe('WhatsApp Groups workspace', () => {
     const composer = wrapper.get('textarea')
 
     await composer.setValue('@Old')
-    await new Promise((resolve) => setTimeout(resolve, 180))
+    await vi.advanceTimersByTimeAsync(180)
     await composer.setValue('@Current')
-    await new Promise((resolve) => setTimeout(resolve, 180))
+    await vi.advanceTimersByTimeAsync(180)
     expect(participantRequests).toHaveLength(2)
     participantRequests[0]!.reject(new Error('stale query failure'))
     await flushPromises()
@@ -1736,10 +1740,10 @@ describe('WhatsApp Groups workspace', () => {
     await composer.setValue('@Closing')
     expect(wrapper.text()).not.toContain('Current participant')
     expect(wrapper.text()).toContain('Finding participants…')
-    await new Promise((resolve) => setTimeout(resolve, 180))
+    await vi.advanceTimersByTimeAsync(180)
     await composer.trigger('blur')
     await composer.setValue('@Reopened')
-    await new Promise((resolve) => setTimeout(resolve, 180))
+    await vi.advanceTimersByTimeAsync(180)
     expect(participantRequests).toHaveLength(4)
     participantRequests[2]!.resolve(
       response([{ id: 'closed@lid', name: 'Closed result' }]),
@@ -1756,7 +1760,7 @@ describe('WhatsApp Groups workspace', () => {
     expect(wrapper.text()).toContain('Reopened result')
 
     await composer.setValue('@Riyadh')
-    await new Promise((resolve) => setTimeout(resolve, 180))
+    await vi.advanceTimersByTimeAsync(180)
     await wrapper
       .findAll('button')
       .find((button) => button.text().includes('Jeddah Team'))
@@ -1769,7 +1773,7 @@ describe('WhatsApp Groups workspace', () => {
     await flushPromises()
     const restoredComposer = wrapper.get('textarea')
     await restoredComposer.setValue('@Final')
-    await new Promise((resolve) => setTimeout(resolve, 180))
+    await vi.advanceTimersByTimeAsync(180)
     expect(participantRequests).toHaveLength(6)
     participantRequests[4]!.resolve(
       response([{ id: 'old-group@lid', name: 'Old group result' }]),
