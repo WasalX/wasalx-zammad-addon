@@ -8,6 +8,7 @@ import {
   readdir,
   readFile,
   rm,
+  stat,
   writeFile,
 } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
@@ -54,6 +55,95 @@ const packageManifestFile = path.join(
   `${metadata.name}-${metadata.version}.manifest.json`,
 )
 const unpacker = path.join(workspace, 'infra/docker/full/zammad/unpack-zpm.mjs')
+
+const codeWins = 'the code wins and this file is fixed in the same PR'
+const linkTarget = String.raw`(?:<([^>\n]+)>|([^\s)]+))`
+const markdownLinks = [
+  new RegExp(String.raw`\]\(\s*${linkTarget}`, 'gu'),
+  new RegExp(String.raw`^ {0,3}\[[^\]\n]+\]:\s*${linkTarget}`, 'gmu'),
+]
+
+function markdownAnchors(source: string): Set<string> {
+  const anchors = new Set<string>()
+  for (const [, atx, setext] of source.matchAll(
+    /^ {0,3}#{1,6}[ \t]+([^\n]+)|^([^\n]+)\n(?:=+|-+)[ \t]*\r?$/gmu,
+  )) {
+    const slug = (atx ?? setext)
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}_ -]/gu, '')
+      .replaceAll(' ', '-')
+    let anchor = slug
+    for (let suffix = 1; anchors.has(anchor); suffix++)
+      anchor = `${slug}-${suffix}`
+    anchors.add(anchor)
+  }
+  for (const [, anchor] of source.matchAll(
+    /<a\s+[^>]*(?:name|id)=["']([^"']+)["']/giu,
+  )) {
+    anchors.add(anchor)
+  }
+  return anchors
+}
+
+async function checkAgentInstructions(source: string) {
+  assert.match(
+    source,
+    /^## Critical paths\r?$/mu,
+    'Expected a Critical paths section',
+  )
+  assert(
+    source.includes(codeWins),
+    'Agent instructions must say that the code wins',
+  )
+  assert.doesNotMatch(
+    source,
+    /\bv\d+\.\d+\.\d+[ \t]+\(current\)/iu,
+    'Link to the milestones instead of hardcoding the current version',
+  )
+  for (const pattern of markdownLinks) {
+    for (const [, angle, plain] of source.matchAll(pattern)) {
+      const link = angle ?? plain
+      if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(link)) continue
+      const target = new URL(link, 'https://example.invalid/AGENTS.md')
+      const pathname = decodeURIComponent(target.pathname)
+      const file = path.join(workspace, pathname)
+      await assert.doesNotReject(stat(file), `Missing link target: ${link}`)
+      if (target.hash) {
+        const document =
+          pathname === '/AGENTS.md' ? source : await readFile(file, 'utf8')
+        const anchor = decodeURIComponent(target.hash.slice(1))
+        assert(
+          markdownAnchors(document).has(anchor),
+          `Missing link anchor: ${link}`,
+        )
+      }
+    }
+  }
+}
+
+test('agent instructions use the critical review rules and resolve local links', async () => {
+  await checkAgentInstructions(
+    await readFile(path.join(workspace, 'AGENTS.md'), 'utf8'),
+  )
+})
+
+test('the agent instructions guard rejects stale rules and broken links', async () => {
+  const fixture = `## Critical paths\n${codeWins}\n[Checks][delivery]\n[Self](#critical-paths)\n\n[delivery]: DELIVERY.md#source-checks\n`
+  await checkAgentInstructions(fixture)
+  for (const [invalid, expected] of [
+    [
+      fixture.replace('Critical paths', 'Risk paths'),
+      /Expected a Critical paths section/u,
+    ],
+    [fixture.replace(codeWins, ''), /must say that the code wins/u],
+    [fixture + 'v0.1.0 (current)\n', /hardcoding the current version/u],
+    [fixture.replace('DELIVERY.md', 'missing.md'), /Missing link target/u],
+    [fixture.replace('#source-checks', '#missing'), /Missing link anchor/u],
+  ] as const) {
+    await assert.rejects(checkAgentInstructions(invalid), expected)
+  }
+})
 
 async function builtPackage(): Promise<ZammadPackage> {
   return JSON.parse(await readFile(packageFile, 'utf8')) as ZammadPackage
