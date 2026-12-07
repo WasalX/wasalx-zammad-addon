@@ -896,12 +896,12 @@ describe('TicketSidebarWasalx mounted agent interactions', () => {
     await settle()
 
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
-    expect(
-      wrapper.get('[data-test-id="wasalx-ticket-panel"]').text(),
-    ).toContain('#420042')
-    expect(
-      wrapper.get('[data-test-id="wasalx-ticket-panel"]').text(),
-    ).not.toContain('null')
+    const ticketPanel = wrapper.get('[data-test-id="wasalx-ticket-panel"]')
+    expect(ticketPanel.text()).toContain('#420042')
+    expect(ticketPanel.text()).not.toContain('null')
+    const numberBdi = ticketPanel.get('p bdi')
+    expect(numberBdi.attributes('dir')).toBe('ltr')
+    expect(numberBdi.text()).toBe('#420042')
   })
 
   test('refreshes visible delivery state without replacing the current panel with a skeleton', async () => {
@@ -1075,6 +1075,7 @@ describe('TicketSidebarWasalx mounted agent interactions', () => {
     expect(retrySection.text()).toContain('Delivery could not be confirmed')
     const input = retrySection.get('input')
     const button = retrySection.get('button')
+    expect(input.attributes('dir')).toBe('ltr')
     expect(input.attributes('aria-describedby')).toBe('wasalx-retry-warning')
     expect(input.element.closest('label')?.textContent).toContain(
       'Type RETRY to confirm',
@@ -1318,9 +1319,11 @@ describe.each(['desktop', 'mobile'] as const)(
       const wrapper = open()
       await flushPromises()
       const region = wrapper.get('[data-test-id="wasalx-delivery-retry"]')
+      const input = region.get('input')
       const submit = region.get('button')
+      expect(input.attributes('dir')).toBe('ltr')
       expect(submit.attributes('disabled')).toBeDefined()
-      await region.get('input').setValue('RETRY')
+      await input.setValue('RETRY')
       fetchMock.mockImplementation(async (url) =>
         String(url).endsWith('/retry')
           ? (response({}) as Response)
@@ -1410,6 +1413,54 @@ describe.each(['desktop', 'mobile'] as const)(
       expect(mark.attributes('aria-hidden')).toBe('true')
       expect(mark.classes()).toContain('wasalx-mirror-rtl')
       expect(mark.classes()).toContain('ms-2')
+    })
+    test('isolates ticket numbers, references, and group names for right-to-left locales', async () => {
+      const value = panel('SENT')
+      fetchMock.mockResolvedValue(response(value) as Response)
+      const wrapper = open()
+      await flushPromises()
+      const ticketPanel = wrapper.get('[data-test-id="wasalx-ticket-panel"]')
+      const heading = ticketPanel.get('h3')
+      expect(heading.text()).toBe('Riyadh Operations')
+      expect(heading.attributes('dir')).toBe('auto')
+      expect(
+        ticketPanel
+          .findAll('p bdi')
+          .map((node) => [node.attributes('dir'), node.text()]),
+      ).toEqual([
+        ['auto', 'SHIP-778899'],
+        ['ltr', '#420042'],
+      ])
+      await expectComponentAccessible(wrapper)
+    })
+    test('announces loading through a status live region and disables skeleton pulse for reduced motion', async () => {
+      const source = readFileSync(
+        `${process.cwd()}/../../zammad-package/app/frontend/shared/components/WasalxTicketOperations/WasalxTicketOperations.vue`,
+        'utf8',
+      )
+      expect(source).toMatch(
+        /@media \(prefers-reduced-motion: reduce\) \{\s*\.animate-pulse \{\s*animation:\s*none;\s*\}\s*\}/u,
+      )
+      const pending = deferred<Response>()
+      fetchMock.mockImplementationOnce(() => pending.promise)
+      const wrapper = open()
+      await nextTick()
+      const busy = wrapper.get('[aria-busy="true"]')
+      expect(busy.attributes('aria-label')).toBeUndefined()
+      const status = busy.get('[role="status"]')
+      expect(status.attributes('aria-busy')).toBeUndefined()
+      expect(status.classes()).toContain('sr-only')
+      expect(status.attributes('aria-label')).toBe('Loading WasalX operations')
+      expect(status.text()).toBe('Loading WasalX operations')
+      const bars = busy.findAll('.animate-pulse')
+      expect(bars).toHaveLength(2)
+      for (const bar of bars) {
+        expect(bar.classes()).toContain('motion-reduce:animate-none')
+        expect(bar.attributes('aria-hidden')).toBe('true')
+      }
+      await expectComponentAccessible(wrapper)
+      pending.resolve(response(panel('SENT')) as Response)
+      await flushPromises()
     })
     test('does not expose operations or retries for an ordinary ticket', async () => {
       fetchMock.mockResolvedValue(response({}, 404) as Response)
