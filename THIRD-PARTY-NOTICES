@@ -1,8 +1,21 @@
 Zammad integration sources and native mail fixtures: AGPL-3.0-only. The full license is LICENSE; existing copyright and license headers remain intact.
+
 tests/fixtures/zammad-7.1.3/ holds unmodified Zammad 7.1.3 frontend sources (Copyright (C) 2012-2026 Zammad Foundation, AGPL-3.0) that the native accessibility test checks the contrast overrides against.
+The 9 files were imported in #45 from commit 8facd9250f4e1634124965eb0ba79a78a3fcdc19.
+Keep this snapshot fixed across upstream upgrades as the regression baseline
+for markup and light/dark contrast.
+
 tests/fixtures/zammad-native-accessibility/ holds unmodified Zammad frontend sources (Copyright (C) 2012-2026 Zammad Foundation, AGPL-3.0).
+This shipped-source snapshot tracks zammad-upstream.json. The 20 files
+were introduced in #95 from Zammad 7.2.3 at commit
+d3f316a4002e123dfb0a7b71712d23434c073178.
 Its source.json records the upstream commit and SHA-256 of each file.
+The native accessibility tests verify the revision and these checksums.
 When zammad-upstream.json changes, copy the listed files from that exact upstream revision and refresh source.json in the same PR.
+
+Some Vue files are byte-identical across the two snapshots. Both snapshots
+independently preserve the source files at their own version pins.
+
 Current preferred-form source and its build script are included. historical-source/index.json lists the source paths for every retained package; historical-source/rebuild.mjs reads them from its pinned Git revision to reconstruct and verify each exact sanitized package.
 
 The following non-commentable files added with the tests are covered by this repository's AGPL-3.0-only license:

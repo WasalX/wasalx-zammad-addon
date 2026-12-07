@@ -25,7 +25,8 @@ const css = readFileSync(
   `${process.cwd()}/../../zammad-package/app/frontend/shared/wasalx/accessibility.css`,
   'utf8',
 )
-// Pinned Zammad 7.1.3 sources (tag commit 8facd9250f4e); refresh them from the new tag in each Zammad bump.
+// Keep the Zammad 7.1.3 fixture fixed for markup and light/dark contrast regressions.
+// The separately pinned zammad-native-accessibility fixture tracks zammad-upstream.json.
 const upstream = (file: string) =>
   readFileSync(
     `${process.cwd()}/../fixtures/zammad-7.1.3/app/frontend/${file}`,
