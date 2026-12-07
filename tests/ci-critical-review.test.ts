@@ -234,6 +234,14 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       'merge_group',
     ],
     ['docs-only change without a GO', 'README.md', []],
+    ['root package.json dependency update without a GO', 'package.json', []],
+    [
+      'sidebar package.json dependency update without a GO',
+      'tests/zammad-sidebar-component/package.json',
+      [],
+    ],
+    ['Prettier config change without a GO', '.prettierrc.json', [], missing],
+    ['Stylelint config change without a GO', '.stylelintrc.json', [], missing],
     [
       'base policy directory read recovers after one timeout',
       packageSource,
@@ -330,4 +338,165 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       }
     })
   }
+})
+
+const dependencySections = new Set([
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+])
+
+const expectedManifestContracts: Record<string, Record<string, unknown>> = {
+  'package.json': {
+    name: '@wasalx/zammad-addon',
+    version: '0.0.0',
+    private: true,
+    type: 'module',
+    license: 'AGPL-3.0-only',
+    packageManager: 'pnpm@11.16.0',
+    scripts: {
+      format: 'prettier --write',
+      'format:check': 'prettier --check',
+      'zammad:package': 'node scripts/build-zammad-package.mjs',
+      'test:package':
+        'node --experimental-strip-types --test tests/zammad-package.test.ts tests/ci-test-ownership.test.ts',
+      'test:components': 'pnpm --filter @wasalx/zammad-frontend-test test',
+    },
+  },
+  'tests/zammad-sidebar-component/package.json': {
+    name: '@wasalx/zammad-frontend-test',
+    version: '0.0.0',
+    private: true,
+    type: 'module',
+    scripts: {
+      test: 'vitest run --config vitest.config.ts',
+      typecheck: 'tsc --noEmit',
+    },
+  },
+}
+
+function assertPackageManifestContract(manifests: Record<string, unknown>) {
+  assert.deepEqual(
+    Object.keys(manifests).sort(),
+    Object.keys(expectedManifestContracts).sort(),
+    'Tracked package.json inventory must match the reviewed manifest contract',
+  )
+  for (const [file, manifest] of Object.entries(manifests)) {
+    assert.ok(
+      manifest && typeof manifest === 'object' && !Array.isArray(manifest),
+      `${file} must parse to a JSON object`,
+    )
+    const rest: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(manifest)) {
+      if (dependencySections.has(key)) {
+        assert.ok(
+          value && typeof value === 'object' && !Array.isArray(value),
+          `${file}:${key} must be a dependency map`,
+        )
+        for (const [pkg, range] of Object.entries(value)) {
+          assert.equal(
+            typeof range,
+            'string',
+            `${file}:${key}.${pkg} must be a version string`,
+          )
+          assert.ok(
+            range.trim().length > 0,
+            `${file}:${key}.${pkg} must be non-empty`,
+          )
+        }
+        continue
+      }
+      rest[key] = value
+    }
+    assert.deepEqual(
+      rest,
+      expectedManifestContracts[file],
+      `${file} non-dependency fields require critical-path review`,
+    )
+  }
+}
+
+test('package manifests keep gate scripts and config outside routine dependency bumps', () => {
+  const files = execFileSync(
+    'git',
+    ['ls-files', '-z', '--', ':(glob)package.json', ':(glob)**/package.json'],
+    { cwd: root, encoding: 'utf8' },
+  )
+    .split('\0')
+    .filter(Boolean)
+  const manifests = Object.fromEntries(
+    files.map((file) => [
+      file,
+      JSON.parse(read(file)) as Record<string, unknown>,
+    ]),
+  )
+  assertPackageManifestContract(manifests)
+
+  // Routine dependency bumps stay accepted without modifying this critical test.
+  const bumped = structuredClone(manifests)
+  ;(bumped['package.json'].devDependencies as Record<string, string>).prettier =
+    '3.10.2'
+  ;(
+    bumped['tests/zammad-sidebar-component/package.json']
+      .devDependencies as Record<string, string>
+  ).vitest = '5.1.3'
+  assertPackageManifestContract(bumped)
+
+  const rootScripts = structuredClone(manifests)
+  ;(rootScripts['package.json'].scripts as Record<string, string>)[
+    'test:package'
+  ] = 'true'
+  assert.throws(
+    () => assertPackageManifestContract(rootScripts),
+    /non-dependency fields require critical-path review/u,
+  )
+
+  const changedManager = structuredClone(manifests)
+  changedManager['package.json'].packageManager = 'pnpm@11.21.0'
+  assert.throws(
+    () => assertPackageManifestContract(changedManager),
+    /non-dependency fields require critical-path review/u,
+  )
+
+  const embeddedPrettier = structuredClone(manifests)
+  embeddedPrettier['package.json'].prettier = { semi: true }
+  assert.throws(
+    () => assertPackageManifestContract(embeddedPrettier),
+    /non-dependency fields require critical-path review/u,
+  )
+
+  const embeddedStylelint = structuredClone(manifests)
+  embeddedStylelint['package.json'].stylelint = { rules: {} }
+  assert.throws(
+    () => assertPackageManifestContract(embeddedStylelint),
+    /non-dependency fields require critical-path review/u,
+  )
+
+  const sidebarTypecheck = structuredClone(manifests)
+  ;(
+    sidebarTypecheck['tests/zammad-sidebar-component/package.json']
+      .scripts as Record<string, string>
+  ).typecheck = 'true'
+  assert.throws(
+    () => assertPackageManifestContract(sidebarTypecheck),
+    /non-dependency fields require critical-path review/u,
+  )
+
+  const extraManifest = {
+    ...structuredClone(manifests),
+    'scripts/package.json': { name: 'extra', private: true },
+  }
+  assert.throws(
+    () => assertPackageManifestContract(extraManifest),
+    /Tracked package\.json inventory must match/u,
+  )
+
+  const invalidDep = structuredClone(manifests)
+  ;(invalidDep['package.json'].devDependencies as Record<string, unknown>).bad =
+    123
+  assert.throws(
+    () => assertPackageManifestContract(invalidDep),
+    /must be a version string/u,
+  )
 })

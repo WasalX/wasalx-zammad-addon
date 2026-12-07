@@ -89,6 +89,11 @@ function markdownAnchors(source: string): Set<string> {
 async function checkAgentInstructions(source: string) {
   assert.match(
     source,
+    /^- Environments: ci\b/mu,
+    'Expected Environments: ci in Project facts',
+  )
+  assert.match(
+    source,
     /^## Critical paths\r?$/mu,
     'Expected a Critical paths section',
   )
@@ -129,9 +134,13 @@ test('agent instructions use the critical review rules and resolve local links',
 })
 
 test('the agent instructions guard rejects stale rules and broken links', async () => {
-  const fixture = `## Critical paths\n${codeWins}\n[Checks][delivery]\n[Self](#critical-paths)\n\n[delivery]: DELIVERY.md#source-checks\n`
+  const fixture = `- Environments: ci\n## Critical paths\n${codeWins}\n[Checks][delivery]\n[Self](#critical-paths)\n\n[delivery]: DELIVERY.md#source-checks\n`
   await checkAgentInstructions(fixture)
   for (const [invalid, expected] of [
+    [
+      fixture.replace('- Environments: ci\n', ''),
+      /Expected Environments: ci in Project facts/u,
+    ],
     [
       fixture.replace('Critical paths', 'Risk paths'),
       /Expected a Critical paths section/u,
