@@ -8,7 +8,7 @@ WasalX Delivery owns the add-on merge gate, CI and rollback. The platform owns d
 
 Follow the [shared WasalX merge rules](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#branching-and-merging) for add-on pull requests.
 
-Write a specific, imperative PR title of at most 70 characters. Tier 1 checks the title for its length, status tags, and dates, and requires the fields in the [PR template](.github/pull_request_template.md). Edits rerun the check. Dependabot and Renovate PRs are exempt from the format check.
+Write a specific, imperative PR title of at most 70 characters. Tier 1 checks the title for its length, leading or trailing status tags, and dates, and requires the fields in the [PR template](.github/pull_request_template.md). Field labels may use Markdown headings, list markers, or emphasis, and values may span multiple lines. Edits rerun the check. Dependabot and Renovate PRs are exempt from the format check.
 
 On pull requests, `ci-gate` reads the verifier and [risk paths](.github/critical-paths.json) from the base commit. Critical changes need one independent full-diff review. A reviewer posts `VERDICT: GO <sha>` or `VERDICT: NO_GO <sha>` with the full reviewed PR head SHA. After a GO, rerun the failed `ci-gate` job to read the new comment. Workflow changes require the manual exact-head GO check before enabling auto-merge.
 
@@ -30,7 +30,7 @@ Use the [release label categories](.github/release.yml) to organize changes. Pub
 
 ## DEV promotion
 
-The platform packages the pinned add-on commit and package digest from [zammad-addon.json](https://github.com/WasalX/wasalx-platform/blob/main/zammad-addon.json). Qualify that exact add-on commit with a green Tier 3 run and clear high and critical CodeQL findings before promoting the platform's last known good revision to DEV or using it for a release candidate. The [platform deploy gates](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#deploys) own promotion and rollback. Keep the last good deployment when qualification fails. The remaining promotion work is recorded in [Deviations](#deviations).
+The platform packages the pinned add-on commit and package digest from [zammad-addon.json](https://github.com/WasalX/wasalx-platform/blob/main/zammad-addon.json). The [platform deploy gates](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#deploys) require a green Tier 3 run and clear high and critical CodeQL findings for that exact add-on commit before DEV promotion or use in a release candidate. Keep the last good deployment when qualification fails.
 
 ## Revert-first runbook
 
@@ -54,8 +54,6 @@ Add-on jobs wait in GitHub Actions' hosted-runner queue. GitHub's account concur
 
 The [job timing sample](.github/ci-timings.json) records dependency review separately. The previous combined job provides an upper bound for the source-style report until enough separate job results are available. Both jobs keep their original step limits. The review gate bounds each GitHub API read, including one retry with backoff, inside the verifier's deadline.
 
-[CodeQL](.github/workflows/codeql.yml) scans Ruby, JavaScript/TypeScript, Actions and Python on pushes to `main`, the daily Tier 3 schedule and manual dispatches from `main`. It runs in parallel with `checks`. Main pushes require CodeQL to succeed in `ci-gate`. Scheduled and manual Tier 3 runs also require the downstream `code-scanning-gate` to succeed. Each run uses the same configuration per language and the default query suite.
-
 The [CodeQL timing sample](.github/ci-timings.json) records active job time from
 first-attempt CI matrices on PRs and main pushes before the Step 6 cutover.
 It counts successful scans even when another job fails and excludes skipped,
@@ -67,7 +65,6 @@ language's nearest-rank p95 in seconds before rounding up to a whole minute.
 | Rule | Reason | Review date |
 |---|---|---|
 | Tier 1 selection and CI privacy deny | The add-on runs all package, Ruby and sidebar tests for each PR. The App screens pushes and PR text before publication. Affected-test selection and the CI privacy deny gate are part of the [three-tier migration](https://github.com/WasalX/wasalx-platform/issues/1134). | 2026-12-14 |
-| DEV promotion from the exact Tier 3 SHA | The platform currently pulls green main publications. [Exact-SHA DEV promotion #1280](https://github.com/WasalX/wasalx-platform/issues/1280) tracks enforcing Tier 3 CI and code-scanning qualification before promotion. | 2026-12-14 |
 | Engineering standard §4 job timeout formula | The 2-minute `pr-checks` cap leaves job setup and cleanup time around the existing 1-minute dependency review step. The 5-minute gate can use 240 s across two shell reads and ten verifier reads before setup and processing. All seven PR gates in the combined sample failed before completing a successful review. [Combined timing evidence](https://github.com/WasalX/wasalx-zammad-addon/pull/107#issuecomment-7344999836) | 2026-12-08 |
 | Job limits: Tier 2 sample | The fast guard starts with the 2-minute limit from the broader `checks` job, whose measured p95 is 1.2833 minutes. Use the [job timing sample](.github/ci-timings.json) for the baseline and collect Tier 2 measurements after it starts on main. | 2026-12-14 |
 | Engineering standard §4 PR feedback p95 | Run creation to gate result was 259 s at p95 across 77 first-attempt PR runs and 614 s on the current layout (17 runs). In the slowest run, `checks` and `ci-gate` waited 256 s and 287 s for hosted runners. Both dependency caches hit. [Slowest run](https://github.com/WasalX/wasalx-zammad-addon/actions/runs/45861568621) | 2026-12-08 |

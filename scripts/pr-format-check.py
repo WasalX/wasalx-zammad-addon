@@ -11,14 +11,24 @@ import sys
 
 
 TITLE_LIMIT = 70
-STATUS = r"wip|draft|do not merge|dnm|todo|blocked|in progress"
-STATUS_TAG = re.compile(rf"\[(?:{STATUS})\]|\((?:{STATUS})\)|\b(?:{STATUS})\s*:", re.I)
+STATUS = r"wip|draft|do\s+not\s+merge|dnm|todo|blocked|in\s+progress"
+BRACKETED_STATUS = rf"(?:\[(?:{STATUS})\]|\((?:{STATUS})\))"
+STATUS_TAG = re.compile(
+    rf"^(?:{BRACKETED_STATUS}|(?:{STATUS})\s*:)|{BRACKETED_STATUS}$", re.I
+)
 ISO_DATE = re.compile(r"\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b")
 HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
-ISSUE = re.compile(r"(?:Closes|Refs)\s+#[1-9][0-9]*", re.I)
+ISSUE_VERB = r"(?:Closes|Refs)"
+ISSUE_CLAUSE = rf"{ISSUE_VERB}\s+(?:[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)?#[1-9][0-9]*"
+ISSUE = re.compile(rf"{ISSUE_CLAUSE}(?:\s*,\s*{ISSUE_CLAUSE})*", re.I | re.ASCII)
+ISSUE_START = re.compile(rf"^{ISSUE_VERB}\s+\S*#", re.I)
 NO_ISSUE = re.compile(r"No issue:\s*(.*)", re.I)
+BLOCK_PREFIX = re.compile(
+    r"^(?:(?P<heading>#{1,6})(?:\s+|$)|(?:[-+*]|[0-9]{1,9}[.)])(?:\s+|$)|>\s*)"
+)
+LEADING_EMPHASIS = re.compile(r"^(\*{1,3}|_{1,3})(?![\s*_])(.+?)(?<!\s)\1(?![*_])")
 FIELDS = ("What", "Why", "Test", "Changelog")
-LABEL = re.compile(r"^(?:\*\*)?(" + "|".join(FIELDS) + r")(?:\*\*)?:(?:\*\*)?(.*)$")
+LABEL = re.compile(r"^(" + "|".join(FIELDS) + r"):(.*)$")
 EXEMPT_AUTHORS = {"dependabot[bot]", "renovate[bot]", "app/dependabot", "app/renovate"}
 
 
@@ -31,7 +41,7 @@ def title_errors(title):
         errors.append(f"PR title must be at most {TITLE_LIMIT} characters.")
     if title.splitlines() != [title]:
         errors.append("PR title must be a single line.")
-    if STATUS_TAG.search(title):
+    if STATUS_TAG.search(title.strip()):
         errors.append("PR title must omit status tags such as [WIP], WIP:, and DRAFT:.")
     if ISO_DATE.search(title):
         errors.append("PR title must omit YYYY-MM-DD dates.")
@@ -39,36 +49,50 @@ def title_errors(title):
 
 
 def has_text(value):
-    return bool(re.sub(r"[\s*_~`>#-]+", "", value))
+    return bool(re.sub(r"[\s*_~`>#=+-]+", "", value))
+
+
+def normalize_markdown(line):
+    heading = False
+    while prefix := BLOCK_PREFIX.match(line):
+        heading = heading or prefix["heading"] is not None
+        line = line[prefix.end() :]
+    if heading:
+        line = re.sub(r"\s+#+$", "", line)
+    while emphasis := LEADING_EMPHASIS.match(line):
+        line = emphasis[2] + line[emphasis.end() :]
+    return line, heading
 
 
 def body_errors(body):
     lines = [
-        line.strip() for line in HTML_COMMENT.sub("", body).splitlines() if line.strip()
+        normalize_markdown(line.strip())
+        for line in HTML_COMMENT.sub("", body).splitlines()
+        if line.strip()
     ]
     errors = []
-    first_line = lines[0] if lines else ""
+    first_line = lines[0][0] if lines else ""
     reason = NO_ISSUE.fullmatch(first_line)
     if not ISSUE.fullmatch(first_line) and not (reason and has_text(reason[1])):
         errors.append(
-            "The PR body's first non-empty line must be Closes #n, Refs #n, or No issue: <reason>."
+            "The PR body's first non-empty line must be a comma-separated list of Closes or Refs "
+            "issue references (such as #n or owner/repo#n), or No issue: <reason>."
         )
 
     filled = set()
-    for index, line in enumerate(lines):
+    current_field = None
+    for line, heading in lines:
         field = LABEL.match(line)
-        if not field:
+        if field:
+            current_field, value = field.groups()
+        elif heading or ISSUE_START.match(line) or NO_ISSUE.fullmatch(line):
+            current_field = None
             continue
-        if has_text(field[2]):
-            filled.add(field[1])
-        elif index + 1 < len(lines):
-            next_line = lines[index + 1]
-            if (
-                not next_line.startswith("#")
-                and not LABEL.match(next_line)
-                and has_text(next_line)
-            ):
-                filled.add(field[1])
+        else:
+            value = line
+        if current_field and has_text(value):
+            filled.add(current_field)
+            current_field = None
 
     errors.extend(
         f"The PR body needs a non-empty {field}: field."
