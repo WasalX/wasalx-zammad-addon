@@ -35,17 +35,21 @@ const { state: serviceWindowState, text: serviceWindowText } =
   <div
     class="wasalx-font space-y-3 bg-white text-neutral-950 dark:bg-gray-950 dark:text-white"
   >
-    <div
-      v-if="loading"
-      class="flex flex-col gap-3"
-      aria-busy="true"
-      :aria-label="$t('Loading WasalX operations')"
-    >
+    <div v-if="loading" class="flex flex-col gap-3" aria-busy="true">
+      <p
+        class="sr-only"
+        role="status"
+        :aria-label="$t('Loading WasalX operations')"
+      >
+        {{ $t('Loading WasalX operations') }}
+      </p>
       <div
-        class="h-24 animate-pulse rounded-lg bg-neutral-100 dark:bg-gray-900"
+        class="h-24 animate-pulse rounded-lg bg-neutral-100 motion-reduce:animate-none dark:bg-gray-900"
+        aria-hidden="true"
       />
       <div
-        class="h-36 animate-pulse rounded-lg bg-neutral-100 dark:bg-gray-900"
+        class="h-36 animate-pulse rounded-lg bg-neutral-100 motion-reduce:animate-none dark:bg-gray-900"
+        aria-hidden="true"
       />
     </div>
 
@@ -95,15 +99,19 @@ const { state: serviceWindowState, text: serviceWindowText } =
             >WX</span
           >
           <div class="min-w-0 grow">
-            <h3 :id="caseHeadingId" class="truncate text-sm font-semibold">
+            <h3
+              :id="caseHeadingId"
+              class="truncate text-sm font-semibold"
+              dir="auto"
+            >
               {{ panel.group.name }}
             </h3>
             <p
               class="truncate font-mono text-xs text-neutral-600 dark:text-neutral-400"
             >
               <template v-if="panel.ticket.reference"
-                >{{ panel.ticket.reference }} · </template
-              >#{{ panel.ticket.number }}
+                ><bdi dir="auto">{{ panel.ticket.reference }}</bdi> · </template
+              ><bdi dir="ltr">#{{ panel.ticket.number }}</bdi>
             </p>
           </div>
         </div>
@@ -342,6 +350,7 @@ const { state: serviceWindowState, text: serviceWindowText } =
           <input
             v-model="retryConfirmation"
             type="text"
+            dir="ltr"
             autocomplete="off"
             class="min-h-10 w-full rounded-md border border-amber-400 bg-white px-3 font-mono text-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 dark:border-amber-700 dark:bg-gray-950 dark:text-white"
             :disabled="retryPhase === 'pending'"
@@ -470,6 +479,12 @@ const { state: serviceWindowState, text: serviceWindowText } =
 
   input {
     font-size: 1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse {
+    animation: none;
   }
 }
 </style>
