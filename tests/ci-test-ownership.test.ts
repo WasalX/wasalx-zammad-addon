@@ -25,6 +25,8 @@ const trackedTests = (cwd: string) =>
     cwd,
     '**/*.test.*',
     '**/*.spec.*',
+    '**/test*.py',
+    '**/*_test.py',
     'tests/**/*.rb',
     '**/*-test.rb',
     '**/*_test.rb',
@@ -616,6 +618,11 @@ function ciOwnedTests() {
     if (runner === 'node' && testFlag !== -1) {
       for (const file of args.slice(testFlag + 1)) owned.add(file)
     }
+    if (command === 'python3 -I -B -m unittest discover -s tests -v') {
+      for (const file of tracked(repository, 'tests/test*.py')) {
+        if (/^tests\/test[\p{L}\p{N}_]*\.py$/u.test(file)) owned.add(file)
+      }
+    }
   }
 
   const packageTest = 'tests/zammad-package.test.ts'
@@ -696,14 +703,19 @@ test('tracked test files have a CI runner or a platform allowlist entry', () => 
 test('test ownership rejects a new tracked file with no runner', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'zammad-test-ownership-'))
   t.after(() => rmSync(directory, { recursive: true }))
-  const file = 'unreferenced-guard-fixture.test.ts'
-  writeFileSync(join(directory, file), '')
+  const unowned = [
+    'test_unreferenced_guard_fixture.py',
+    'testunreferencedguardfixture.py',
+    'unreferenced-guard-fixture.test.ts',
+    'unreferenced_guard_fixture_test.py',
+  ]
+  for (const file of unowned) writeFileSync(join(directory, file), '')
   git(directory, 'init', '--quiet')
-  git(directory, 'add', '--', file)
-  assert.throws(
-    () => assertOwned(trackedTests(directory), ciOwnedTests()),
-    /Tests missing a CI runner or allowlist entry: unreferenced-guard-fixture\.test\.ts/u,
-  )
+  git(directory, 'add', '--', ...unowned)
+  assert.throws(() => assertOwned(trackedTests(directory), ciOwnedTests()), {
+    message: /^Tests missing a CI runner or allowlist entry:/u,
+    actual: unowned,
+  })
 })
 
 test('copyright guard rejects an unapproved source header', (t) => {
