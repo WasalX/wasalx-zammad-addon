@@ -4,6 +4,7 @@
 
 - Repository [WasalX/wasalx-zammad-addon](https://github.com/WasalX/wasalx-zammad-addon). The main branch is `main`.
 - Other repos: [WasalX/wasalx-platform](https://github.com/WasalX/wasalx-platform) (primary)
+- Environments: ci (the platform owns deployment and release environments).
 - The private [WasalX project board](https://github.com/orgs/WasalX/projects/1) holds the project brief.
 - See the [add-on milestones](https://github.com/WasalX/wasalx-zammad-addon/milestones) for the current release plan. Each ships with its matching platform tag.
 - Lead threads are WasalX Master, WasalX Delivery, WasalX QA, and WasalX Design.
@@ -14,15 +15,9 @@
 
 ## Critical paths
 
-Critical changes require one independent review under the [platform merge rules](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#branching-and-merging). The [CI critical-path list](.github/critical-paths.json) maps these classes to files. Review is also required for changes in a critical class outside the listed paths.
+Critical changes require one independent review under the [delivery merge rules](DELIVERY.md#branching-and-merging) and [platform merge rules](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#branching-and-merging). [.github/critical-paths.json](.github/critical-paths.json) is the single source mapping critical classes to files: migrations, deletion, and retention; sign-in, authorization, tenant isolation, and secrets (the server is the exposure boundary for real data); outbound safety; merge and release gates (repo settings, workflows, formatter and linter configuration, non-dependency `package.json` changes, and deleting, skipping, or weakening tests); and production configuration and deploys. Review is also required for unlisted changes in a critical class.
 
-- **Migrations, deletion, and retention** include `zammad-package/db/addon/wasalx/` and privacy, upload cleanup, and expiry code.
-- **Sign-in, authorization, tenant isolation, and secrets** include session, membership, service identity, delegation, credential handling, routes, and API controllers. The server is the exposure boundary for real data. Review changes to who can access real data and what the server returns or sends.
-- **Outbound safety** includes message and mail routing, delivery, and TLS safeguards in `zammad-package/`.
-- **Merge gates** include repo settings, workflows, the review verifier and policy, source and test gates and their fixtures, formatter and linter configuration, and `pnpm-workspace.yaml`. Deleting, skipping, or weakening a test requires critical review. Every `package.json` change requires review, including dependency bumps, because the file controls source checks.
-- **Production configuration and deploys** include `infra/docker/full/zammad/`, `scripts/build-zammad-package.mjs`, `zammad-package/package-source.json`, `build/zammad/*.zpm`, `zammad-package/compatibility-artifacts.json`, and `historical-source/**`.
-
-Changes outside the critical classes and listed paths merge on green required CI. Examples include docs, UI that only displays fields already returned by the API, tests that preserve or improve coverage, lockfile-only updates, and refactors.
+Changes outside the critical classes merge on green required CI without review, including docs, UI that only displays fields already returned by the API, tests that preserve or improve coverage, routine dependency and lockfile updates, and refactors.
 
 ## Build and checks
 

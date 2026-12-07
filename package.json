@@ -12,20 +12,6 @@
     "test:package": "node --experimental-strip-types --test tests/zammad-package.test.ts tests/ci-test-ownership.test.ts",
     "test:components": "pnpm --filter @wasalx/zammad-frontend-test test"
   },
-  "prettier": {
-    "endOfLine": "auto",
-    "semi": false,
-    "singleQuote": true
-  },
-  "stylelint": {
-    "extends": "stylelint-config-standard",
-    "overrides": [
-      {
-        "files": ["**/*.vue"],
-        "customSyntax": "postcss-html"
-      }
-    ]
-  },
   "devDependencies": {
     "oxlint": "1.95.0",
     "postcss-html": "2.0.1",

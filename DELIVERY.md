@@ -10,7 +10,7 @@ Follow the [shared WasalX merge rules](https://github.com/WasalX/wasalx-platform
 
 Write a specific, imperative PR title of at most 70 characters. Tier 1 checks the title for its length, leading or trailing status tags, and dates, and requires the fields in the [PR template](.github/pull_request_template.md). Field labels may use Markdown headings, list markers, or emphasis, and values may span multiple lines. Edits rerun the check. Dependabot and Renovate PRs are exempt from the format check.
 
-On pull requests, `ci-gate` reads the verifier and [risk paths](.github/critical-paths.json) from the base commit. Critical changes need one independent full-diff review. A reviewer posts `VERDICT: GO <sha>` or `VERDICT: NO_GO <sha>` with the full reviewed PR head SHA. After a GO, rerun the failed `ci-gate` job to read the new comment. Workflow changes require the manual exact-head GO check before enabling auto-merge.
+On pull requests, `ci-gate` reads the verifier and [critical paths](.github/critical-paths.json) from the base commit. Critical changes — including non-dependency `package.json` changes, formatter and linter configuration, and weakened tests — need one independent full-diff review. Routine dependency and lockfile updates merge on green required CI and `dependency-review`. A reviewer posts `VERDICT: GO <sha>` or `VERDICT: NO_GO <sha>` with the full reviewed PR head SHA. After a GO, rerun the failed `ci-gate` job to read the new comment. Workflow changes require the manual exact-head GO check before enabling auto-merge.
 
 Step 6 removed the `merge_queue` and `code_scanning` rules from ruleset `27442206`, leaving `ci-gate` as the sole required PR status check. [Three-tier migration #1134](https://github.com/WasalX/wasalx-platform/issues/1134)
 

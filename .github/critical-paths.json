@@ -58,7 +58,6 @@
       "**/.ruff*",
       "**/.stylelint*",
       "**/oxlint.config.*",
-      "**/package.json",
       "**/prettier.config.*",
       "**/pyproject.toml",
       "**/ruff.toml",
