@@ -218,7 +218,7 @@ jobs:
 
   ci-gate:
     if: always()
-    needs: [checks, pr-checks]
+    needs: [checks, pr-checks, codeql, code-scanning-gate]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
@@ -231,16 +231,21 @@ jobs:
           CHECKS: ${{ needs.checks.result }}
           PR_CHECKS: ${{ needs.pr-checks.result }}
           DEPENDENCY_REVIEW: ${{ needs.pr-checks.outputs.dependency-review }}
+          CODEQL: ${{ needs.codeql.result }}
+          CODE_SCANNING_GATE: ${{ needs.code-scanning-gate.result }}
         run: |
           if [[ "$EVENT" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
             echo '::error::Manual CI can run only on main.'
             exit 1
           fi
-          case "$EVENT:$CHECKS:$PR_CHECKS:$DEPENDENCY_REVIEW" in
-            pull_request:success:success:success|pull_request:success:failure:success) exit 0 ;;
-            push:success:skipped:|schedule:success:skipped:|workflow_dispatch:success:skipped:) exit 0 ;;
+          case "$EVENT:$CHECKS:$PR_CHECKS:$DEPENDENCY_REVIEW:$CODEQL:$CODE_SCANNING_GATE" in
+            pull_request:success:success:success:skipped:skipped|\
+            pull_request:success:failure:success:skipped:skipped) exit 0 ;;
+            push:success:skipped::success:skipped) exit 0 ;;
+            schedule:success:skipped::success:success|\
+            workflow_dispatch:success:skipped::success:success) exit 0 ;;
           esac
-          echo "Unexpected CI results for $EVENT: checks=$CHECKS, pr-checks=$PR_CHECKS, dependency-review=$DEPENDENCY_REVIEW" >&2
+          echo "Unexpected CI results for $EVENT: checks=$CHECKS, pr-checks=$PR_CHECKS, dependency-review=$DEPENDENCY_REVIEW, codeql=$CODEQL, code-scanning-gate=$CODE_SCANNING_GATE" >&2
           exit 1
       - name: Require the critical-path review verdict
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -297,7 +302,6 @@ jobs:
           fi
 
   codeql:
-    needs: [ci-gate]
     if: >-
       ${{ !cancelled() &&
       (github.event_name == 'schedule' ||
@@ -307,3 +311,18 @@ jobs:
       contents: read
       security-events: write
     uses: ./.github/workflows/codeql.yml
+
+  code-scanning-gate:
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+    needs: [codeql]
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions: {contents: read, security-events: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require no open blocking code-scanning alerts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-code-scanning.sh

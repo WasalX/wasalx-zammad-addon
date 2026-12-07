@@ -63,6 +63,7 @@
       "**/ruff.toml",
       "**/stylelint.config.*",
       "pnpm-workspace.yaml",
+      "scripts/check-code-scanning.sh",
       "scripts/check-copyright-headers.mjs",
       "scripts/check-source-style.py",
       "scripts/copyright-headers.json",
