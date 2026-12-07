@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -70,6 +70,8 @@ type Workflow = {
       concurrency?: unknown
       if?: string
       uses?: string
+      'runs-on'?: string
+      permissions?: Record<string, string>
       strategy?: {
         matrix: { language: string[] }
       }
@@ -81,6 +83,8 @@ type Workflow = {
         id?: string
         name?: string
         run?: string
+        uses?: string
+        env?: Record<string, string>
         with?: Record<string, unknown>
         'timeout-minutes'?: number
         'continue-on-error'?: boolean
@@ -122,11 +126,11 @@ test('jobs use GitHub’s hosted-runner queue', () => {
   }
 })
 
-test('CI calls CodeQL after the gate on main pushes and full-suite runs', () => {
+test('CI calls CodeQL independently on main pushes and full-suite runs', () => {
   const workflows = readWorkflows()
   const caller = workflows['ci.yml'].jobs.codeql
   assert(caller, 'CodeQL must be called by CI')
-  assert.deepEqual(caller.needs, ['ci-gate'])
+  assert.equal(caller.needs, undefined)
   assert.equal(caller.uses, './.github/workflows/codeql.yml')
   assert.equal(
     caller.if,
@@ -137,6 +141,33 @@ test('CI calls CodeQL after the gate on main pushes and full-suite runs', () => 
       "github.event_name == 'push') }}",
     ].join(' '),
   )
+})
+
+test('Tier 3 checks open scanning alerts after CodeQL succeeds', () => {
+  const gate = readWorkflows()['ci.yml'].jobs['code-scanning-gate']
+  assert(gate, 'the code-scanning gate is missing')
+  assert.equal(
+    gate.if,
+    "${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}",
+  )
+  assert.deepEqual(gate.needs, ['codeql'])
+  assert.equal(gate['runs-on'], 'ubuntu-slim')
+  assert.equal(gate['timeout-minutes'], 2)
+  assert.equal(gate['continue-on-error'], undefined)
+  assert.deepEqual(gate.permissions, {
+    contents: 'read',
+    'security-events': 'read',
+  })
+  assert.equal(
+    gate.steps?.[0].uses,
+    'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+  )
+  assert.deepEqual(gate.steps?.[0].with, { 'persist-credentials': false })
+  assert.equal(gate.steps?.[1].run, 'bash scripts/check-code-scanning.sh')
+  assert.deepEqual(gate.steps?.[1].env, { GH_TOKEN: '${{ github.token }}' })
+
+  const { classes } = JSON.parse(read('.github/critical-paths.json'))
+  assert(classes['merge-gates'].includes('scripts/check-code-scanning.sh'))
 })
 
 test('the full suite uses the PR gate workflow on an unconditional daily schedule', () => {
@@ -229,11 +260,17 @@ test('PR checks run independently before the CI gate', () => {
   const initialJobs = Object.keys(jobs).filter((id) => !jobs[id].needs)
   assert.deepEqual(initialJobs.sort(), [
     'checks',
+    'codeql',
     'pr-checks',
     'source-style-report',
   ])
   assert.equal(jobs['pr-checks'].if, "github.event_name == 'pull_request'")
-  assert.deepEqual(jobs['ci-gate'].needs, ['checks', 'pr-checks'])
+  assert.deepEqual(jobs['ci-gate'].needs, [
+    'checks',
+    'pr-checks',
+    'codeql',
+    'code-scanning-gate',
+  ])
 })
 
 test('dependency review and the advisory report each have room for setup', () => {
@@ -294,49 +331,260 @@ test('the gate requires dependency review independently of the advisory report',
   )
   assert.equal(report.steps?.at(-1)?.['timeout-minutes'], 2)
   assert.equal(report.steps?.at(-1)?.['continue-on-error'], true)
+})
 
-  const gate = jobs['ci-gate'].steps?.find(
-    (step) => step.name === 'Require checks and applicable dependency review',
-  )
+test('ci-gate accepts only the required results for each event and ref', () => {
+  const gate = readWorkflows()['ci.yml'].jobs['ci-gate'].steps?.[0]
   assert(gate?.run)
-  const cases = [
-    ['pull_request', 'success', 'success', 'success', 0],
-    ['pull_request', 'success', 'failure', 'success', 0],
-    ['pull_request', 'failure', 'success', 'success', 1],
-    ['pull_request', 'success', 'success', 'failure', 1],
-    ['pull_request', 'success', 'success', 'skipped', 1],
-    ['pull_request', 'success', 'success', '', 1],
-    ['pull_request', 'success', 'skipped', '', 1],
-    ['pull_request', 'success', 'cancelled', 'success', 1],
-    ['push', 'success', 'skipped', '', 0],
-    ['merge_group', 'success', 'skipped', '', 1],
-    ['merge_group', 'success', 'success', 'success', 1],
-    ['schedule', 'success', 'skipped', '', 0],
-    ['schedule', 'failure', 'skipped', '', 1],
-    ['workflow_dispatch', 'success', 'skipped', '', 0, 'refs/heads/main'],
-    ['workflow_dispatch', 'cancelled', 'skipped', '', 1, 'refs/heads/main'],
-    ['workflow_dispatch', 'success', 'skipped', '', 1, 'refs/heads/work'],
-    ['workflow_dispatch', 'success', 'skipped', '', 1, 'refs/tags/example'],
-    ['workflow_dispatch', 'success', 'skipped', '', 1, ''],
+  const run = gate.run
+  const main = 'refs/heads/main'
+  const results = ['success', 'failure', 'skipped', 'cancelled', ''] as const
+  const events = [
+    [
+      'pull_request',
+      'refs/pull/12/merge',
+      'success',
+      'success',
+      'skipped',
+      'skipped',
+    ],
+    ['push', main, 'skipped', '', 'success', 'skipped'],
+    ['schedule', main, 'skipped', '', 'success', 'success'],
+    ['workflow_dispatch', main, 'skipped', '', 'success', 'success'],
   ] as const
-  for (const [event, checks, pr, review, expected, ref] of cases) {
-    const result = spawnSync('bash', ['-c', gate.run], {
-      env: {
-        ...process.env,
-        EVENT: event,
-        GITHUB_REF: ref ?? 'refs/heads/main',
-        CHECKS: checks,
-        PR_CHECKS: pr,
-        DEPENDENCY_REVIEW: review,
-      },
+  function requireResult(values: Record<string, string>, expected: number) {
+    const result = spawnSync('bash', ['-c', run], {
+      env: { ...process.env, ...values },
       encoding: 'utf8',
       windowsHide: true,
     })
-    assert.equal(
-      result.status,
-      expected,
-      [event, ref, checks, pr, review].join(':'),
+    assert.equal(result.status, expected, JSON.stringify(values))
+  }
+  for (const [event, ref, pr, review, codeql, scanning] of events) {
+    const values = {
+      EVENT: event,
+      GITHUB_REF: ref,
+      CHECKS: 'success',
+      PR_CHECKS: pr,
+      DEPENDENCY_REVIEW: review,
+      CODEQL: codeql,
+      CODE_SCANNING_GATE: scanning,
+    }
+    requireResult({ ...values, EVENT: 'merge_group' }, 1)
+    requireResult({ ...values, EVENT: 'unknown' }, 1)
+    if (event === 'workflow_dispatch') {
+      for (const invalidRef of ['refs/heads/work', 'refs/tags/example', '']) {
+        requireResult({ ...values, GITHUB_REF: invalidRef }, 1)
+      }
+    }
+    for (const result of results) {
+      if (result !== 'success') requireResult({ ...values, CHECKS: result }, 1)
+      if (result !== review)
+        requireResult({ ...values, DEPENDENCY_REVIEW: result }, 1)
+      const prAccepted =
+        result === pr || (event === 'pull_request' && result === 'failure')
+      requireResult({ ...values, PR_CHECKS: result }, prAccepted ? 0 : 1)
+      for (const scanningResult of results) {
+        requireResult(
+          { ...values, CODEQL: result, CODE_SCANNING_GATE: scanningResult },
+          result === codeql && scanningResult === scanning ? 0 : 1,
+        )
+      }
+    }
+  }
+  assert.equal(gate.env?.CODEQL, '${{ needs.codeql.result }}')
+  assert.equal(
+    gate.env?.CODE_SCANNING_GATE,
+    '${{ needs.code-scanning-gate.result }}',
+  )
+})
+
+type ApiFailure = [status: number, diagnostic?: string]
+
+function checkScanning(
+  response: string,
+  failures: ApiFailure[] = [],
+  sourced = false,
+) {
+  const directory = mkdtempSync(join(tmpdir(), 'zammad-code-scanning-'))
+  try {
+    const calls = join(directory, 'calls')
+    const delays = join(directory, 'delays')
+    writeFileSync(calls, '')
+    writeFileSync(delays, '')
+    writeFileSync(
+      join(directory, 'gh'),
+      [
+        '#!/usr/bin/env bash',
+        'printf "%s\\n" "$*" >> "$SCANNING_CALLS"',
+        'attempt=$(wc -l < "$SCANNING_CALLS")',
+        'if [[ -f "$SCANNING_CALLS.$attempt" ]]; then',
+        '  { read -r status; cat >&2; } < "$SCANNING_CALLS.$attempt"',
+        '  printf "%s\\n" "fixture partial response"',
+        '  exit "$status"',
+        'fi',
+        'printf "%s\\n" "$SCANNING_RESPONSE"',
+      ].join('\n') + '\n',
+      { mode: 0o700 },
     )
+    writeFileSync(
+      join(directory, 'sleep'),
+      '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$SCANNING_DELAYS"\n',
+      { mode: 0o700 },
+    )
+    for (const [index, [status, diagnostic = '']] of failures.entries()) {
+      writeFileSync(calls + '.' + (index + 1), status + '\n' + diagnostic)
+    }
+    const script = 'scripts/check-code-scanning.sh'
+    const result = spawnSync(
+      'bash',
+      sourced
+        ? [
+            '-euo',
+            'pipefail',
+            '-c',
+            'source "$1"; [[ ! -s "$SCANNING_CALLS" ]]; require_clean_code_scanning',
+            'bash',
+            script,
+          ]
+        : [script],
+      {
+        cwd: repository,
+        env: {
+          ...process.env,
+          PATH: directory + delimiter + process.env.PATH,
+          GITHUB_REPOSITORY: 'fixture/addon',
+          SCANNING_CALLS: calls,
+          SCANNING_DELAYS: delays,
+          SCANNING_RESPONSE: response,
+        },
+        encoding: 'utf8',
+        timeout: 10_000,
+        windowsHide: true,
+      },
+    )
+    return {
+      ...result,
+      calls: readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean),
+      delays: readFileSync(delays, 'utf8').trim().split('\n').filter(Boolean),
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+const alertRequest =
+  'api --paginate --slurp repos/fixture/addon/code-scanning/alerts?state=open&per_page=100'
+
+function scanningAlert(
+  number: number,
+  security: string | null,
+  severity: string | null,
+) {
+  return {
+    number,
+    rule: { id: 'fixture-rule', security_severity_level: security, severity },
+    most_recent_instance: { message: { text: 'fixture alert message' } },
+  }
+}
+
+test('code-scanning accepts empty pages and nonblocking alerts', () => {
+  const alerts = [
+    scanningAlert(1, 'medium', 'warning'),
+    scanningAlert(2, 'low', 'note'),
+    scanningAlert(3, null, null),
+  ]
+  for (const pages of [[[]], [alerts]]) {
+    const result = checkScanning(JSON.stringify(pages), [], true)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout.trim(), '0 open blocking code-scanning alerts.')
+    assert.deepEqual(result.calls, [alertRequest])
+    assert.deepEqual(result.delays, [])
+  }
+})
+
+test('code-scanning blocks case-insensitive high, critical and error alerts on any page', () => {
+  const result = checkScanning(
+    JSON.stringify([
+      [scanningAlert(1, 'low', 'warning')],
+      [
+        scanningAlert(2, 'HIGH', 'warning'),
+        scanningAlert(3, 'Critical', 'note'),
+        scanningAlert(4, 'low', 'ERROR'),
+      ],
+    ]),
+  )
+  assert.equal(result.status, 1, result.stderr)
+  const [count, ...summaries] = result.stdout.trim().split('\n')
+  assert.equal(count, '3 open blocking code-scanning alerts.')
+  assert.deepEqual(
+    summaries.map((summary) => JSON.parse(summary)),
+    [
+      { number: 2, rule: 'fixture-rule', severity: ['high'] },
+      { number: 3, rule: 'fixture-rule', severity: ['critical'] },
+      { number: 4, rule: 'fixture-rule', severity: ['error'] },
+    ],
+  )
+  assert.doesNotMatch(result.stderr, /fixture alert message/u)
+  assert.deepEqual(result.calls, [alertRequest])
+})
+
+test('code-scanning retries only transient errors with bounded backoff', () => {
+  const server: ApiFailure = [1, 'gh: fixture server error (HTTP 502)']
+  const network: ApiFailure = [
+    1,
+    'Get "https://example.invalid": connection reset',
+  ]
+  const cases: Array<[ApiFailure[], number, number, string[]]> = [
+    [[server, network], 0, 3, ['1', '2']],
+    [[[124]], 0, 2, ['1']],
+    [[[137]], 0, 2, ['1']],
+    [[server, server, server], 1, 3, ['1', '2']],
+    [[[1, 'gh: fixture body (HTTP 403)']], 1, 1, []],
+    [[[1, 'gh: fixture body (HTTP 404)']], 1, 1, []],
+    [[[124, 'gh: fixture timed out (HTTP 429)']], 1, 1, []],
+    [[[1, 'gh: fixture permanent failure']], 1, 1, []],
+  ]
+  for (const [failures, status, attempts, delays] of cases) {
+    const result = checkScanning('[[]]', failures)
+    assert.equal(result.status, status, JSON.stringify(failures))
+    assert.deepEqual(result.calls, Array(attempts).fill(alertRequest))
+    assert.deepEqual(result.delays, delays)
+    if (status)
+      assert.match(result.stderr, /Could not read open code-scanning alerts/u)
+    assert.doesNotMatch(
+      result.stdout + result.stderr,
+      /fixture (?:body|server|timed|permanent|partial response)/u,
+    )
+  }
+})
+
+test('code-scanning rejects malformed JSON, incomplete pages and invalid alert metadata', () => {
+  const alert = scanningAlert(1, null, null)
+  const invalid = [
+    '',
+    '[[]] broken',
+    '[[]] [[]]',
+    '[]',
+    '{}',
+    '[null]',
+    '[[null]]',
+    '[[{"number":1e999,"rule":{"id":"fixture-rule"}}]]',
+    JSON.stringify([[{ ...alert, number: 0 }]]),
+    JSON.stringify([[{ ...alert, number: 1.5 }]]),
+    JSON.stringify([[{ ...alert, number: '1' }]]),
+    JSON.stringify([[{ ...alert, rule: { ...alert.rule, id: '' } }]]),
+    JSON.stringify([
+      [{ ...alert, rule: { ...alert.rule, security_severity_level: false } }],
+    ]),
+    JSON.stringify([[{ ...alert, rule: { ...alert.rule, severity: [] } }]]),
+  ]
+  for (const response of invalid) {
+    const result = checkScanning(response)
+    assert.equal(result.status, 1, response)
+    assert.match(result.stderr, /Invalid code-scanning alert response/u)
+    assert.deepEqual(result.calls, [alertRequest])
+    assert.deepEqual(result.delays, [])
   }
 })
 
