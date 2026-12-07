@@ -148,6 +148,7 @@ export default defineConfig({
       'WasalxGroups.test.ts',
       'WasalxArticlePlugin.test.ts',
       'NativeAccessibility.test.ts',
+      'WasalxTicketOperationsLayout.test.ts',
     ],
     setupFiles: [local('./setup.ts')],
   },

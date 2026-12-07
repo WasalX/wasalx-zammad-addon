@@ -250,7 +250,7 @@ const { state: serviceWindowState, text: serviceWindowText } =
               message: panel.message_contexts[0].message_id,
             },
           }"
-          class="flex min-h-10 items-center justify-center rounded-md border border-neutral-300 px-3 text-sm font-medium text-neutral-950 no-underline hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 dark:border-gray-700 dark:text-white dark:hover:bg-gray-900"
+          class="flex min-h-10 w-full items-center justify-center rounded-md border border-neutral-300 px-3 text-sm font-medium text-neutral-950 no-underline hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 dark:border-gray-700 dark:text-white dark:hover:bg-gray-900"
         >
           {{ $t('Show triggering message') }}
         </RouterLink>
@@ -284,7 +284,7 @@ const { state: serviceWindowState, text: serviceWindowText } =
                       message: context.message_id,
                     },
                   }"
-                  class="flex min-h-9 items-center rounded-md px-2 text-sm text-blue-900 no-underline hover:bg-neutral-100 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-900 dark:text-blue-400 dark:hover:bg-gray-900 dark:focus-visible:outline-blue-400"
+                  class="flex min-h-9 w-full items-center rounded-md px-2 text-sm text-blue-900 no-underline hover:bg-neutral-100 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-900 dark:text-blue-400 dark:hover:bg-gray-900 dark:focus-visible:outline-blue-400"
                 >
                   {{ `${$t('Show linked message')} ${index + 2}` }}
                 </RouterLink>
@@ -463,7 +463,7 @@ const { state: serviceWindowState, text: serviceWindowText } =
     min-inline-size: 44px;
   }
 
-  a {
+  a:not(.flex) {
     display: inline-flex;
     align-items: center;
   }
