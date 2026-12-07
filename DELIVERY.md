@@ -1,12 +1,14 @@
 # WasalX Zammad add-on delivery
 
-Follows engineering standard r51.
+Follows engineering standard r52.
 
 WasalX Delivery owns the add-on merge gate, CI and rollback. The platform owns deployment and release. Follow the [shared WasalX delivery rules](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md).
 
 ## Branching and merging
 
 Follow the [shared WasalX merge rules](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#branching-and-merging) for add-on pull requests.
+
+Write a specific, imperative PR title of at most 70 characters. Tier 1 checks the title for its length, status tags, and dates, and requires the fields in the [PR template](.github/pull_request_template.md). Edits rerun the check. Dependabot and Renovate PRs are exempt from the format check.
 
 On pull requests, `ci-gate` reads the verifier and [risk paths](.github/critical-paths.json) from the base commit. Critical changes need one independent full-diff review. A reviewer posts `VERDICT: GO <sha>` or `VERDICT: NO_GO <sha>` with the full reviewed PR head SHA. After a GO, rerun the failed `ci-gate` job to read the new comment. Workflow changes require the manual exact-head GO check before enabling auto-merge.
 
@@ -21,6 +23,10 @@ The `checks` job exercises the checked-in verifier through the gate step using f
 | Tier 1 PR gate | [CI](.github/workflows/ci.yml) always runs the fail-closed `ci-gate` on PRs. It requires source and workflow lint, package and Ruby contract tests, sidebar tests and typechecking, plus dependency review and an exact-head verdict where applicable. Source hooks use the changed files. The package, Ruby and sidebar suites run in full, including on workflow changes. |
 | Tier 2 main fast guard | [Tier 2 fast guard](.github/workflows/main-fast.yml) builds the package, typechecks the sidebar and runs the sidebar component integration tests on each push to `main`. The latest push replaces an older run. |
 | Tier 3 full-suite schedule | [CI](.github/workflows/ci.yml) runs the Tier 1 `checks` job and all four [CodeQL](.github/workflows/codeql.yml) languages every day on `main`. After CodeQL succeeds, `code-scanning-gate` checks every page of open alerts and blocks alerts with high or critical security severity or with error severity. Tier 3 `ci-gate` requires both jobs to succeed. Use **Run workflow** on `main` to run the same suite on demand. The gate rejects dispatches on other refs. Platform-owned browser, end-to-end and installed-package compatibility coverage is tracked in the [platform CI/CD tiers](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#cicd-tiers). |
+
+## Releases
+
+Use the [release label categories](.github/release.yml) to organize changes. Publish a GitHub Release for each milestone with **Highlights**, **Added**, **Fixed**, **Breaking & Upgrade Notes**, **Security**, and **Milestone & Full Diff**. Use the milestone goal for highlights, the PR changelog lines for changes, and the milestone and compare links for the full diff. Omit empty optional sections.
 
 ## DEV promotion
 

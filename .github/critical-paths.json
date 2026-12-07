@@ -49,6 +49,7 @@
       ".github/actions/**",
       ".github/critical-paths.json",
       ".github/critical-review.py",
+      ".github/release.yml",
       ".github/workflows/**",
       ".pre-commit-config.yaml",
       "**/.oxlint*",
@@ -67,11 +68,13 @@
       "scripts/check-copyright-headers.mjs",
       "scripts/check-source-style.py",
       "scripts/copyright-headers.json",
+      "scripts/pr-format-check.py",
       "tests/ci-critical-review.test.ts",
       "tests/ci-pr-opener.test.ts",
       "tests/ci-test-ownership.test.ts",
       "tests/fixtures/source-style/**",
       "tests/fixtures/zammad-native-accessibility/**",
+      "tests/test_pr_format_check.py",
       "zammad-upstream.json"
     ],
     "production-configuration-and-deploys": [
