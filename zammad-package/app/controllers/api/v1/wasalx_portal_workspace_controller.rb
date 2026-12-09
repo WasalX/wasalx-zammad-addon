@@ -504,7 +504,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
   end
 
   def list
-    keys!(%w[before limit query state ticket_number])
+    keys!(%w[assignee before limit query state ticket_number])
     # ReadScope can include customer tickets for mixed native roles; keep staff queues explicit.
     scope = TicketPolicy::ReadScope.new(@actor).resolve.where(group_id: @actor.group_ids_access('read'))
     if @input['ticket_number']
@@ -521,6 +521,13 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       raise ArgumentError unless %w[open closed].include?(@input['state'])
       types = @input['state'] == 'closed' ? ['closed'] : ['new', 'open', 'pending reminder', 'pending action']
       scope = scope.where(state_id: Ticket::State.where(state_type_id: Ticket::StateType.where(name: types).select(:id)).select(:id))
+    end
+    if @input.key?('assignee')
+      # Assignment views narrow the actor's readable teams; native user 1 is Zammad's unassigned owner.
+      owner = { 'me' => @actor.id, 'none' => 1 }[@input['assignee']]
+      raise ArgumentError unless owner
+
+      scope = scope.where(owner_id: owner)
     end
     scope = scope.where('tickets.id < ?', positive!(@input['before'])) if @input['before']
     rows = scope.order(id: :desc).limit(page_limit + 1).to_a
