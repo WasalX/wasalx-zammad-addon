@@ -571,6 +571,12 @@ end
 load File.join(ROOT, 'zammad-package/app/services/service/ticket/wasalx_panel.rb')
 load File.join(ROOT, 'zammad-package/app/services/service/ticket/wasalx_reply_context.rb')
 class TicketPolicy
+  ReadScope = Struct.new(:actor) do
+    def resolve
+      actor.ticket_read_scope
+    end
+  end
+
   def initialize(actor, ticket); @actor, @ticket = actor, ticket; end
   def agent_read_access?; permitted?(:agent_read_access?); end
   def agent_update_access?; permitted?(:agent_update_access?); end
@@ -2071,6 +2077,101 @@ class ActiveRecord::Migration
   end
 end
 load File.join(ROOT, 'zammad-package/db/addon/wasalx/202610180002_extend_wasalx_ticket_operation_cancellation.rb')
+
+class PortalWorkspaceListContractTest < Minitest::Test
+  Row = Struct.new(:id, :group_id, :owner_id) do
+    def number
+      (100 + id).to_s
+    end
+  end
+
+  TicketRelation = Struct.new(:rows) do
+    def where(conditions, before = nil)
+      matching = if conditions == 'tickets.id < ?'
+                   rows.select { |row| row.id < before }
+                 else
+                   rows.select { |row| conditions.all? { |key, values| Array(values).include?(row.public_send(key)) } }
+                 end
+      self.class.new(matching)
+    end
+
+    def order(id:)
+      raise "Unexpected sort order: #{id}" unless id == :desc
+
+      self.class.new(rows.sort_by(&:id).reverse)
+    end
+
+    def limit(count)
+      self.class.new(rows.first(count))
+    end
+
+    def to_a
+      rows
+    end
+  end
+
+  class Agent < FakeUser
+    def group_ids_access(permission)
+      raise "Unexpected group permission: #{permission}" unless permission == 'read'
+
+      super
+    end
+
+    def ticket_read_scope
+      # The native scope can also return tickets readable by a customer role.
+      rows = [
+        Row.new(1, 4, 1), Row.new(2, 4, 8), Row.new(3, 4, 1), Row.new(4, 4, 7),
+        Row.new(5, 9, 1), Row.new(6, 9, 7), Row.new(7, 4, 7), Row.new(8, 4, 8)
+      ]
+      TicketRelation.new(rows)
+    end
+  end
+
+  def test_omitted_assignee_keeps_all_owners_in_readable_teams
+    assert_equal({ items: [8, 7, 4, 3, 2, 1], next_cursor: nil }, list({}))
+  end
+
+  def test_assigned_to_me_uses_the_current_agents_id_and_readable_teams
+    assert_equal [7, 4], list({ 'assignee' => 'me' }).fetch(:items)
+    assert_equal [8, 2], list({ 'assignee' => 'me' }, actor_id: 8).fetch(:items)
+    assert_equal [6], list({ 'assignee' => 'me' }, groups: [9]).fetch(:items)
+    assert_empty list({ 'assignee' => 'me' }, groups: []).fetch(:items)
+  end
+
+  def test_unassigned_excludes_other_teams_and_owned_tickets
+    assert_equal [3, 1], list({ 'assignee' => 'none' }).fetch(:items)
+  end
+
+  def test_assignee_filters_apply_before_paging
+    { 'me' => [7, 4], 'none' => [3, 1] }.each do |assignee, (first, second)|
+      input = { 'assignee' => assignee, 'limit' => 1 }
+      page = list(input)
+      assert_equal({ items: [first], next_cursor: first.to_s }, page)
+      assert_equal({ items: [second], next_cursor: nil }, list(input.merge('before' => page.fetch(:next_cursor))))
+    end
+  end
+
+  def test_assignee_filter_combines_with_exact_ticket_number
+    assert_equal [4], list({ 'assignee' => 'me', 'ticket_number' => '104' }).fetch(:items)
+    assert_empty list({ 'assignee' => 'none', 'ticket_number' => '104' }).fetch(:items)
+  end
+
+  def test_invalid_assignee_values_are_rejected
+    ['', 'all', 'ME', '1', nil, 1, false, ['me'], { 'id' => 'me' }].each do |assignee|
+      assert_raises(ArgumentError, "Accepted assignee #{assignee.inspect}") { list({ 'assignee' => assignee }) }
+    end
+  end
+
+  private
+
+  def list(input, actor_id: 7, groups: [4])
+    controller = Api::V1::WasalxPortalWorkspaceController.new
+    controller.instance_variable_set(:@actor, Agent.new(%w[ticket.agent], actor_id, groups))
+    controller.instance_variable_set(:@input, input)
+    controller.define_singleton_method(:ticket_summary) { |ticket| ticket.id }
+    controller.send(:list)
+  end
+end
 
 class NativeGroupCancellationMigrationContract < Minitest::Test
   def setup
