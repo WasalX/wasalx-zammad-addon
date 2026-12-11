@@ -1,6 +1,6 @@
 # WasalX Zammad add-on delivery
 
-Follows engineering standard r52.
+Follows engineering standard r53.
 
 WasalX Delivery owns the add-on merge gate, CI and rollback. The platform owns deployment and release. Follow the [shared WasalX delivery rules](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md).
 
@@ -23,6 +23,10 @@ The `checks` job exercises the checked-in verifier through the gate step using f
 | Tier 1 PR gate | [CI](.github/workflows/ci.yml) always runs the fail-closed `ci-gate` on PRs. It requires source and workflow lint, package and Ruby contract tests, sidebar tests and typechecking, plus dependency review and an exact-head verdict where applicable. Source hooks use the changed files. The package, Ruby and sidebar suites run in full, including on workflow changes. |
 | Tier 2 main fast guard | [Tier 2 fast guard](.github/workflows/main-fast.yml) builds the package, typechecks the sidebar and runs the sidebar component integration tests on each push to `main`. The latest push replaces an older run. |
 | Tier 3 full-suite schedule | [CI](.github/workflows/ci.yml) runs the Tier 1 `checks` job and all four [CodeQL](.github/workflows/codeql.yml) languages every day on `main`. After CodeQL succeeds, `code-scanning-gate` checks every page of open alerts and blocks alerts with high or critical security severity or with error severity. Tier 3 `ci-gate` requires both jobs to succeed. Use **Run workflow** on `main` to run the same suite on demand. The gate rejects dispatches on other refs. Platform-owned browser, end-to-end and installed-package compatibility coverage is tracked in the [platform CI/CD tiers](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#cicd-tiers). |
+
+Tier 1 still runs the full package, Ruby and sidebar test suites, and its hosted gate lacks the privacy deny check. [Add-on CI #136](https://github.com/WasalX/wasalx-zammad-addon/issues/136)
+
+The Tier 2 fast guard uses the broader `checks` job's limit pending a timing sample of its own. [Add-on CI #136](https://github.com/WasalX/wasalx-zammad-addon/issues/136)
 
 ## Releases
 
@@ -54,18 +58,18 @@ Add-on jobs wait in GitHub Actions' hosted-runner queue. GitHub's account concur
 
 The [job timing sample](.github/ci-timings.json) records dependency review separately. The previous combined job provides an upper bound for the source-style report until enough separate job results are available. Both jobs keep their original step limits. The review gate bounds each GitHub API read, including one retry with backoff, inside the verifier's deadline.
 
+The `pr-checks` and `ci-gate` job limits still need to be verified against measured p95 for each job. [Add-on CI #136](https://github.com/WasalX/wasalx-zammad-addon/issues/136)
+
 The [CodeQL timing sample](.github/ci-timings.json) records active job time from
 first-attempt CI matrices on PRs and main pushes before the Step 6 cutover.
 It counts successful scans even when another job fails and excludes skipped,
 unassigned, and cancelled scans. The analysis limit adds 25% to the slowest
 language's nearest-rank p95 in seconds before rounding up to a whole minute.
 
+The recorded add-on PR feedback p95 exceeded the target. [CI speed #511](https://github.com/WasalX/wasalx-platform/issues/511)
+
+The add-on timing sample does not yet capture when PR heads become mergeable. [Add-on CI #136](https://github.com/WasalX/wasalx-zammad-addon/issues/136)
+
 ## Deviations
 
-| Rule | Reason | Review date |
-|---|---|---|
-| Tier 1 selection and CI privacy deny | The add-on runs all package, Ruby and sidebar tests for each PR. The App screens pushes and PR text before publication. Affected-test selection and the CI privacy deny gate are part of the [three-tier migration](https://github.com/WasalX/wasalx-platform/issues/1134). | 2026-12-14 |
-| Engineering standard §4 job timeout formula | The 2-minute `pr-checks` cap leaves job setup and cleanup time around the existing 1-minute dependency review step. The 5-minute gate can use 240 s across two shell reads and ten verifier reads before setup and processing. All seven PR gates in the combined sample failed before completing a successful review. [Combined timing evidence](https://github.com/WasalX/wasalx-zammad-addon/pull/107#issuecomment-7344999836) | 2026-12-08 |
-| Job limits: Tier 2 sample | The fast guard starts with the 2-minute limit from the broader `checks` job, whose measured p95 is 1.2833 minutes. Use the [job timing sample](.github/ci-timings.json) for the baseline and collect Tier 2 measurements after it starts on main. | 2026-12-14 |
-| Engineering standard §4 PR feedback p95 | Run creation to gate result was 259 s at p95 across 77 first-attempt PR runs and 614 s on the current layout (17 runs). In the slowest run, `checks` and `ci-gate` waited 256 s and 287 s for hosted runners. Both dependency caches hit. [Slowest run](https://github.com/WasalX/wasalx-zammad-addon/actions/runs/45861568621) | 2026-12-08 |
-| Engineering standard §4 PR time to mergeable | The 25 November 2026 sample measures job phases. It has incomplete PR trigger coverage, lacks CodeQL completion timestamps, and cannot verify historical ruleset applicability. [Measurement and coverage](https://github.com/WasalX/wasalx-zammad-addon/issues/18#issuecomment-7154796227) | 2026-12-08 |
+No approved deviations.
