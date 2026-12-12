@@ -37,6 +37,10 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '2' || '0' }}
           persist-credentials: false
+      - name: Select affected test suites
+        if: github.event_name == 'pull_request'
+        id: suites
+        run: python3 -I -B .github/actions/ci-selection.py
       - name: Check pull request title and body
         if: github.event_name == 'pull_request'
         run: python3 -I -B scripts/pr-format-check.py --event "$GITHUB_EVENT_PATH"
@@ -94,14 +98,6 @@ jobs:
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - name: Test the PR opener and critical review rules
         run: node --test tests/ci-pr-opener.test.ts tests/ci-critical-review.test.ts tests/pr-size.test.mjs
-      - name: Fetch platform test contracts
-        run: |
-          # The package suite uses platform-owned contract inputs.
-          platform=https://raw.githubusercontent.com/WasalX/wasalx-platform/5d87b78af86030d6f615f205a015664cbdc52a4d
-          for input in infra/docker/full/zammad/{install-package,verify-package}.rb \
-            tests/fixtures/native-session-state-contract.rb; do
-            curl -fsS -o "$input" "$platform/$input"
-          done
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
         with:
@@ -114,6 +110,29 @@ jobs:
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-${{ runner.arch }}-ruby-${{ steps.source-ruby.outputs.version }}-${{ env.PRE_COMMIT_VERSION }}-${{ hashFiles('.pre-commit-config.yaml', '.rubocop.yml') }}
+      - name: Record pull request cache outcomes
+        if: github.event_name == 'pull_request'
+        env:
+          PNPM_EXACT: ${{ steps.pnpm-cache.outputs.cache-hit }}
+          PNPM_MATCHED: ${{ steps.pnpm-cache.outputs.cache-matched-key != '' }}
+          SOURCE_HOOK_EXACT: ${{ steps.source-hook-cache.outputs.cache-hit }}
+        run: |
+          if [[ "$PNPM_EXACT" == true ]]; then
+            pnpm_cache=exact-hit
+          elif [[ "$PNPM_MATCHED" == true ]]; then
+            pnpm_cache=fallback-hit
+          else
+            pnpm_cache=miss
+          fi
+          source_hook_cache=miss
+          if [[ "$SOURCE_HOOK_EXACT" == true ]]; then
+            source_hook_cache=exact-hit
+          fi
+          {
+            printf '| Cache | Outcome |\n| --- | --- |\n'
+            printf '| pnpm store | %s |\n' "$pnpm_cache"
+            printf '| Source hooks | %s |\n' "$source_hook_cache"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Check changed source style
         env:
           STYLE_BASE: >-
@@ -162,13 +181,28 @@ jobs:
             printf 'Expected the package guard to reject %s (exit %s)\n' "$probe" "$result" >&2
             exit 1
           fi
-      - run: pnpm run test:package
+      - name: Fetch platform test contracts
+        if: steps.suites.outputs.package != 'false'
+        run: |
+          # The package suite uses platform-owned contract inputs.
+          platform=https://raw.githubusercontent.com/WasalX/wasalx-platform/5d87b78af86030d6f615f205a015664cbdc52a4d
+          for input in infra/docker/full/zammad/{install-package,verify-package}.rb \
+            tests/fixtures/native-session-state-contract.rb; do
+            curl -fsS -o "$input" "$platform/$input"
+          done
+      - if: steps.suites.outputs.package != 'false'
+        run: pnpm run test:package
+      - name: Check test ownership when the package suite is unaffected
+        if: steps.suites.outputs.package == 'false'
+        run: node --test tests/ci-test-ownership.test.ts
       - name: Run standalone Ruby contracts
+        if: steps.suites.outputs.ruby != 'false'
         run: |
           ruby tests/portal-delegation-test.rb
           ruby tests/portal-mail-delivery-contract.rb
           ruby tests/zammad-redis-tls.test.rb
-      - run: pnpm run test:components --maxWorkers=4 --no-file-parallelism
+      - if: steps.suites.outputs.components != 'false'
+        run: pnpm run test:components --maxWorkers=4 --no-file-parallelism
       - run: pnpm --filter @wasalx/zammad-frontend-test run typecheck
 
       - name: Report pull request size

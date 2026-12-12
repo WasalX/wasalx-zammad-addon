@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 WasalX
+
+"""Select add-on test suites from the verified pull request merge diff."""
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+
+SUITES = {"package", "ruby", "components"}
+SHA = re.compile(r"[0-9a-f]{40}")
+MODIFIED_FILE = re.compile(rb":(100644|100755) \1 [0-9a-f]+ [0-9a-f]+ M")
+STANDALONE_CONTRACTS = {
+    "tests/portal-delegation-test.rb",
+    "tests/portal-mail-delivery-contract.rb",
+    "tests/zammad-redis-tls.test.rb",
+}
+
+
+def git(*args):
+    return subprocess.check_output(
+        ["git", *args], stderr=subprocess.DEVNULL, timeout=5
+    )
+
+
+def affected(path):
+    if path.startswith("zammad-package/app/frontend/"):
+        return {"package", "components"}
+    if path.startswith("zammad-package/") and path.endswith(".rb"):
+        return {"package", "ruby"}
+    if path.startswith("tests/zammad-sidebar-component/") and path.endswith(".test.ts"):
+        return {"components"}
+    if path in STANDALONE_CONTRACTS:
+        return {"ruby"}
+    if path in {"AGENTS.md", "DELIVERY.md", "tests/zammad-package.test.ts"}:
+        return {"package"}
+    return SUITES
+
+
+def select(event, event_path):
+    if event != "pull_request":
+        return SUITES, "full suite for non-PR event"
+
+    pr = json.loads(Path(event_path).read_bytes())["pull_request"]
+    base, head = (pr[side]["sha"] for side in ("base", "head"))
+    # Verify both parents so an incomplete checkout or a different revision cannot narrow CI.
+    if (
+        not all(SHA.fullmatch(commit) for commit in (base, head))
+        or git("show", "-s", "--format=%P", "HEAD").split()
+        != [base.encode(), head.encode()]
+    ):
+        return SUITES, "full suite for unverified merge checkout"
+
+    diff = git(
+        "diff",
+        "--raw",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        base,
+        "HEAD",
+        "--",
+    )
+    fields = diff.split(b"\0")
+    if not diff or fields[-1] or len(fields) % 2 != 1:
+        return SUITES, "full suite for empty or unreadable diff"
+
+    selected = set()
+    for metadata, raw_path in zip(fields[0:-1:2], fields[1::2], strict=True):
+        path = raw_path.decode("utf-8")
+        suites = affected(path)
+        if (
+            not MODIFIED_FILE.fullmatch(metadata)
+            or not path.isprintable()
+            or suites == SUITES
+        ):
+            return SUITES, "full suite for structural, shared, or unmapped changes"
+        selected.update(suites)
+    return selected, "selected suites from verified merge diff"
+
+
+def main():
+    try:
+        suites, reason = select(
+            os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_EVENT_PATH"]
+        )
+    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
+        suites, reason = SUITES, "full suite for unreadable inputs"
+    print(f"Tier 1 {reason}: {', '.join(sorted(suites))}")
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        for suite in sorted(SUITES):
+            print(f"{suite}={str(suite in suites).lower()}", file=output)
+
+
+if __name__ == "__main__":
+    main()

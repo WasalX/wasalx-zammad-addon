@@ -190,6 +190,45 @@ test('the full suite uses the PR gate workflow on an unconditional daily schedul
   assert.equal(gate.if, 'always()')
 })
 
+test('Tier 1 selects suites after checkout and retains full qualification', () => {
+  const steps = readWorkflows()['ci.yml'].jobs.checks.steps ?? []
+  const selector = steps.findIndex((step) => step.id === 'suites')
+  assert(selector > 0, 'suite selection must run after checkout')
+  assert(
+    steps
+      .slice(0, selector)
+      .some((step) => step.uses?.startsWith('actions/checkout@')),
+  )
+  assert.equal(steps[selector].if, "github.event_name == 'pull_request'")
+  const run = (command: string) =>
+    steps.find((step) => step.run?.includes(command))
+  const whenSelected = (suite: string) =>
+    "steps.suites.outputs." + suite + " != 'false'"
+
+  assert.equal(run('pnpm run test:package')?.if, whenSelected('package'))
+  assert.equal(
+    steps.find((step) => step.name === 'Fetch platform test contracts')?.if,
+    whenSelected('package'),
+  )
+  assert.equal(
+    run('ruby tests/portal-delegation-test.rb')?.if,
+    whenSelected('ruby'),
+  )
+  assert.equal(run('pnpm run test:components')?.if, whenSelected('components'))
+  assert.equal(
+    run('node --test tests/ci-test-ownership.test.ts')?.if,
+    "steps.suites.outputs.package == 'false'",
+  )
+  for (const command of [
+    'pnpm run zammad:package',
+    'pnpm --filter @wasalx/zammad-frontend-test run typecheck',
+  ]) {
+    const step = run(command)
+    assert(step, command)
+    assert.equal(step.if, undefined, command)
+  }
+})
+
 test('CodeQL scans four languages within its measured budget', () => {
   const analyze = readWorkflows()['codeql.yml']?.jobs.analyze
   assert(analyze, 'CodeQL analysis job is missing')
