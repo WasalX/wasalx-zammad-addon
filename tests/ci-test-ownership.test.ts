@@ -203,7 +203,7 @@ test('Tier 1 selects suites after checkout and retains full qualification', () =
   const run = (command: string) =>
     steps.find((step) => step.run?.includes(command))
   const whenSelected = (suite: string) =>
-    "steps.suites.outputs." + suite + " != 'false'"
+    'steps.suites.outputs.' + suite + " != 'false'"
 
   assert.equal(run('pnpm run test:package')?.if, whenSelected('package'))
   assert.equal(

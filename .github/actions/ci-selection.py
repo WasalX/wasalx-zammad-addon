@@ -21,9 +21,7 @@ STANDALONE_CONTRACTS = {
 
 
 def git(*args):
-    return subprocess.check_output(
-        ["git", *args], stderr=subprocess.DEVNULL, timeout=5
-    )
+    return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL, timeout=5)
 
 
 def affected(path):
@@ -47,11 +45,9 @@ def select(event, event_path):
     pr = json.loads(Path(event_path).read_bytes())["pull_request"]
     base, head = (pr[side]["sha"] for side in ("base", "head"))
     # Verify both parents so an incomplete checkout or a different revision cannot narrow CI.
-    if (
-        not all(SHA.fullmatch(commit) for commit in (base, head))
-        or git("show", "-s", "--format=%P", "HEAD").split()
-        != [base.encode(), head.encode()]
-    ):
+    if not all(SHA.fullmatch(commit) for commit in (base, head)) or git(
+        "show", "-s", "--format=%P", "HEAD"
+    ).split() != [base.encode(), head.encode()]:
         return SUITES, "full suite for unverified merge checkout"
 
     diff = git(
