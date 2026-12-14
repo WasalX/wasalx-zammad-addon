@@ -18,6 +18,13 @@ STANDALONE_CONTRACTS = {
     "tests/portal-mail-delivery-contract.rb",
     "tests/zammad-redis-tls.test.rb",
 }
+INERT_DOCS = {"SECURITY.md", "COPYING"}
+# Explicit cross-suite ownership edges; add missing edges on Selection Escape.
+EXTRA_OWNERS = {
+    "AGENTS.md": {"package"},
+    "DELIVERY.md": {"package"},
+    "tests/zammad-package.test.ts": {"package"},
+}
 
 
 def git(*args):
@@ -25,6 +32,10 @@ def git(*args):
 
 
 def affected(path):
+    if path in INERT_DOCS or (path.startswith("docs/") and path.endswith(".md")):
+        return set()
+    if path in EXTRA_OWNERS:
+        return set(EXTRA_OWNERS[path])
     if path.startswith("zammad-package/app/frontend/"):
         return {"package", "components"}
     if path.startswith("zammad-package/") and path.endswith(".rb"):
@@ -33,14 +44,12 @@ def affected(path):
         return {"components"}
     if path in STANDALONE_CONTRACTS:
         return {"ruby"}
-    if path in {"AGENTS.md", "DELIVERY.md", "tests/zammad-package.test.ts"}:
-        return {"package"}
-    return SUITES
+    return set(SUITES)
 
 
 def select(event, event_path):
     if event != "pull_request":
-        return SUITES, "full suite for non-PR event"
+        return set(SUITES), "full suite for non-PR event"
 
     pr = json.loads(Path(event_path).read_bytes())["pull_request"]
     base, head = (pr[side]["sha"] for side in ("base", "head"))
@@ -48,7 +57,7 @@ def select(event, event_path):
     if not all(SHA.fullmatch(commit) for commit in (base, head)) or git(
         "show", "-s", "--format=%P", "HEAD"
     ).split() != [base.encode(), head.encode()]:
-        return SUITES, "full suite for unverified merge checkout"
+        return set(SUITES), "full suite for unverified merge checkout"
 
     diff = git(
         "diff",
@@ -57,13 +66,13 @@ def select(event, event_path):
         "--no-renames",
         "--no-ext-diff",
         "--no-textconv",
-        base,
+        "HEAD^1",
         "HEAD",
         "--",
     )
     fields = diff.split(b"\0")
     if not diff or fields[-1] or len(fields) % 2 != 1:
-        return SUITES, "full suite for empty or unreadable diff"
+        return set(SUITES), "full suite for empty or unreadable diff"
 
     selected = set()
     for metadata, raw_path in zip(fields[0:-1:2], fields[1::2], strict=True):
@@ -74,7 +83,7 @@ def select(event, event_path):
             or not path.isprintable()
             or suites == SUITES
         ):
-            return SUITES, "full suite for structural, shared, or unmapped changes"
+            return set(SUITES), "full suite for structural, shared, or unmapped changes"
         selected.update(suites)
     return selected, "selected suites from verified merge diff"
 
@@ -85,8 +94,9 @@ def main():
             os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_EVENT_PATH"]
         )
     except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
-        suites, reason = SUITES, "full suite for unreadable inputs"
-    print(f"Tier 1 {reason}: {', '.join(sorted(suites))}")
+        suites, reason = set(SUITES), "full suite for unreadable inputs"
+    label = ", ".join(sorted(suites)) if suites else "none (inert docs only)"
+    print(f"Tier 1 {reason}: {label}")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for suite in sorted(SUITES):
             print(f"{suite}={str(suite in suites).lower()}", file=output)

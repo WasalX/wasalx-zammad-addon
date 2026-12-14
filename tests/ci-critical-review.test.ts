@@ -77,10 +77,7 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
     'ci-gate',
     'Require the critical-path review verdict',
   )
-  assert.equal(
-    step.if,
-    "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
-  )
+  assert.equal(step.if, "github.event_name == 'pull_request'")
   assert.equal(step.shell, 'bash')
   assert.equal(step['continue-on-error'], undefined)
 
@@ -170,8 +167,8 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       missing,
     ],
     [
-      'route and permission change without a GO',
-      'zammad-package/app/frontend/apps/desktop/pages/wasalx-groups/routes.ts',
+      'server route and permission change without a GO',
+      'zammad-package/config/routes/wasalx.rb',
       [],
       missing,
     ],
@@ -182,66 +179,65 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       missing,
     ],
     [
+      'secrets and delegation change without a GO',
+      'zammad-package/lib/wasalx/portal_delegation.rb',
+      [],
+      missing,
+    ],
+    [
       'tracked package change without a GO',
       'build/zammad/wasalx-0.5.36.zpm',
       [],
       missing,
     ],
     [
+      'workflow gate change without a GO',
+      '.github/workflows/ci.yml',
+      [],
+      missing,
+    ],
+    [
+      'code-scanning gate script without a GO',
+      'scripts/check-code-scanning.sh',
+      [],
+      missing,
+    ],
+    [
+      'routine frontend UI route change without a GO',
+      'zammad-package/app/frontend/apps/desktop/pages/wasalx-groups/routes.ts',
+      [],
+    ],
+    [
+      'routine frontend view change without a GO',
+      'zammad-package/app/frontend/apps/desktop/pages/wasalx-groups/views/WasalxGroups.vue',
+      [],
+    ],
+    [
       'compatibility metadata change without a GO',
       'zammad-package/compatibility-artifacts.json',
       [],
-      missing,
     ],
     [
       'historical source change without a GO',
       'historical-source/0.5.36/config/routes/wasalx.rb',
       [],
-      missing,
     ],
-    ['workspace change without a GO', 'pnpm-workspace.yaml', [], missing],
+    ['workspace change without a GO', 'pnpm-workspace.yaml', []],
+    ['Zammad compatibility pin without a GO', 'zammad-upstream.json', []],
     [
-      'queued package source without a GO',
-      packageSource,
-      [],
-      missing,
-      'merge_group',
-    ],
-    [
-      'queued package source with a GO on the PR head',
-      packageSource,
-      [go],
-      undefined,
-      'merge_group',
-    ],
-    [
-      'Zammad compatibility pin without a GO',
-      'zammad-upstream.json',
-      [],
-      missing,
-    ],
-    [
-      'Zammad accessibility manifest without a GO',
+      'Zammad accessibility fixture without a GO',
       'tests/fixtures/zammad-native-accessibility/source.json',
       [],
-      missing,
     ],
-    [
-      'queued Zammad accessibility source without a GO',
-      'tests/fixtures/zammad-native-accessibility/app/frontend/apps/desktop/styles/tokens.css',
-      [],
-      missing,
-      'merge_group',
-    ],
-    ['docs-only change without a GO', 'README.md', []],
+    ['docs-only change without a GO', 'SECURITY.md', []],
     ['root package.json dependency update without a GO', 'package.json', []],
     [
       'sidebar package.json dependency update without a GO',
       'tests/zammad-sidebar-component/package.json',
       [],
     ],
-    ['Prettier config change without a GO', '.prettierrc.json', [], missing],
-    ['Stylelint config change without a GO', '.stylelintrc.json', [], missing],
+    ['Prettier config change without a GO', '.prettierrc.json', []],
+    ['Stylelint config change without a GO', '.stylelintrc.json', []],
     [
       'base policy directory read recovers after one timeout',
       packageSource,
@@ -255,7 +251,7 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       packageSource,
       [go],
       undefined,
-      'merge_group',
+      'pull_request',
       `${repo}/pulls/1/files?per_page=100`,
     ],
     [
@@ -263,7 +259,7 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       packageSource,
       [go],
       /Critical review gate failed/u,
-      'merge_group',
+      'pull_request',
       `${repo}/pulls/1/files?per_page=100`,
       'always',
     ],

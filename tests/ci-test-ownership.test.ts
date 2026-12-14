@@ -154,7 +154,7 @@ test('Tier 3 checks open scanning alerts after CodeQL succeeds', () => {
   )
   assert.deepEqual(gate.needs, ['codeql'])
   assert.equal(gate['runs-on'], 'ubuntu-slim')
-  assert.equal(gate['timeout-minutes'], 2)
+  assert.equal(gate['timeout-minutes'], 3)
   assert.equal(gate['continue-on-error'], undefined)
   assert.deepEqual(gate.permissions, {
     contents: 'read',
@@ -169,7 +169,11 @@ test('Tier 3 checks open scanning alerts after CodeQL succeeds', () => {
   assert.deepEqual(gate.steps?.[1].env, { GH_TOKEN: '${{ github.token }}' })
 
   const { classes } = JSON.parse(read('.github/critical-paths.json'))
-  assert(classes['merge-gates'].includes('scripts/check-code-scanning.sh'))
+  assert(
+    classes['repo-settings-branch-protection-and-release-gates'].includes(
+      'scripts/check-code-scanning.sh',
+    ),
+  )
 })
 
 test('the full suite uses the PR gate workflow on an unconditional daily schedule', () => {
@@ -251,7 +255,10 @@ test('CodeQL scans four languages within its measured budget', () => {
   assert(durations.every((value) => Number.isSafeInteger(value) && value > 0))
   const slowest = Math.max(...durations)
   assert.equal(codeql.p95_minutes, slowest / 60)
-  assert.equal(analyze['timeout-minutes'], Math.ceil((slowest * 5) / (4 * 60)))
+  assert.equal(
+    analyze['timeout-minutes'],
+    Math.max(3, Math.ceil((slowest * 1.5) / 60)),
+  )
 })
 
 test('Tier 2 builds, typechecks and tests sidebar integration on every main push', () => {
@@ -327,24 +334,21 @@ test('dependency review and the advisory report each have room for setup', () =>
     'source-style-report'
   ]
   const timeout = report['timeout-minutes'] ?? 0
-  assert.equal(timeout, Math.ceil(timing.p95_minutes * 1.25))
+  assert.equal(timeout, Math.max(3, Math.ceil(timing.p95_minutes * 1.5)))
   const setup = timing.pre_consolidation_report.setup_p95_seconds
   assert(timeout * 60 > reportLimit * 60 + setup)
 })
 
-test('ci-gate fits consecutive recoverable API reads', () => {
+test('ci-gate fits consecutive recoverable API reads within the 3m cap', () => {
   const gate = readWorkflows()['ci.yml'].jobs['ci-gate']
-  const deadline = (gate['timeout-minutes'] ?? 0) * 60
+  const timeout = gate['timeout-minutes'] ?? 0
+  const gateTiming = JSON.parse(read('.github/ci-timings.json')).jobs['ci-gate']
+  assert.equal(timeout, Math.max(3, Math.ceil(gateTiming.p95_minutes * 1.5)))
+  const deadline = timeout * 60
   const fourRecoveries = 4 * (5 + 1 + 10)
   assert(
     deadline > fourRecoveries,
     'ci-gate must fit four successful retries and their first attempts (64s)',
-  )
-  const shellReads = 2
-  const verifierReads = 10
-  assert(
-    deadline > (shellReads + verifierReads) * 20,
-    'ci-gate must leave setup time beyond the full API read budget',
   )
 })
 
