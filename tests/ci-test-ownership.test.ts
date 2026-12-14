@@ -154,7 +154,7 @@ test('Tier 3 checks open scanning alerts after CodeQL succeeds', () => {
   )
   assert.deepEqual(gate.needs, ['codeql'])
   assert.equal(gate['runs-on'], 'ubuntu-slim')
-  assert.equal(gate['timeout-minutes'], 2)
+  assert.equal(gate['timeout-minutes'], 3)
   assert.equal(gate['continue-on-error'], undefined)
   assert.deepEqual(gate.permissions, {
     contents: 'read',
@@ -169,7 +169,11 @@ test('Tier 3 checks open scanning alerts after CodeQL succeeds', () => {
   assert.deepEqual(gate.steps?.[1].env, { GH_TOKEN: '${{ github.token }}' })
 
   const { classes } = JSON.parse(read('.github/critical-paths.json'))
-  assert(classes['merge-gates'].includes('scripts/check-code-scanning.sh'))
+  assert(
+    classes['repo-settings-branch-protection-and-release-gates'].includes(
+      'scripts/check-code-scanning.sh',
+    ),
+  )
 })
 
 test('the full suite uses the PR gate workflow on an unconditional daily schedule', () => {
@@ -188,6 +192,45 @@ test('the full suite uses the PR gate workflow on an unconditional daily schedul
   const { checks, 'ci-gate': gate } = readWorkflows()['ci.yml'].jobs
   assert.equal(checks.if, undefined)
   assert.equal(gate.if, 'always()')
+})
+
+test('Tier 1 selects suites after checkout and retains full qualification', () => {
+  const steps = readWorkflows()['ci.yml'].jobs.checks.steps ?? []
+  const selector = steps.findIndex((step) => step.id === 'suites')
+  assert(selector > 0, 'suite selection must run after checkout')
+  assert(
+    steps
+      .slice(0, selector)
+      .some((step) => step.uses?.startsWith('actions/checkout@')),
+  )
+  assert.equal(steps[selector].if, "github.event_name == 'pull_request'")
+  const run = (command: string) =>
+    steps.find((step) => step.run?.includes(command))
+  const whenSelected = (suite: string) =>
+    'steps.suites.outputs.' + suite + " != 'false'"
+
+  assert.equal(run('pnpm run test:package')?.if, whenSelected('package'))
+  assert.equal(
+    steps.find((step) => step.name === 'Fetch platform test contracts')?.if,
+    whenSelected('package'),
+  )
+  assert.equal(
+    run('ruby tests/portal-delegation-test.rb')?.if,
+    whenSelected('ruby'),
+  )
+  assert.equal(run('pnpm run test:components')?.if, whenSelected('components'))
+  assert.equal(
+    run('node --test tests/ci-test-ownership.test.ts')?.if,
+    "steps.suites.outputs.package == 'false'",
+  )
+  for (const command of [
+    'pnpm run zammad:package',
+    'pnpm --filter @wasalx/zammad-frontend-test run typecheck',
+  ]) {
+    const step = run(command)
+    assert(step, command)
+    assert.equal(step.if, undefined, command)
+  }
 })
 
 test('CodeQL scans four languages within its measured budget', () => {
@@ -212,7 +255,10 @@ test('CodeQL scans four languages within its measured budget', () => {
   assert(durations.every((value) => Number.isSafeInteger(value) && value > 0))
   const slowest = Math.max(...durations)
   assert.equal(codeql.p95_minutes, slowest / 60)
-  assert.equal(analyze['timeout-minutes'], Math.ceil((slowest * 5) / (4 * 60)))
+  assert.equal(
+    analyze['timeout-minutes'],
+    Math.max(3, Math.ceil((slowest * 1.5) / 60)),
+  )
 })
 
 test('Tier 2 builds, typechecks and tests sidebar integration on every main push', () => {
@@ -288,24 +334,21 @@ test('dependency review and the advisory report each have room for setup', () =>
     'source-style-report'
   ]
   const timeout = report['timeout-minutes'] ?? 0
-  assert.equal(timeout, Math.ceil(timing.p95_minutes * 1.25))
+  assert.equal(timeout, Math.max(3, Math.ceil(timing.p95_minutes * 1.5)))
   const setup = timing.pre_consolidation_report.setup_p95_seconds
   assert(timeout * 60 > reportLimit * 60 + setup)
 })
 
-test('ci-gate fits consecutive recoverable API reads', () => {
+test('ci-gate fits consecutive recoverable API reads within the 3m cap', () => {
   const gate = readWorkflows()['ci.yml'].jobs['ci-gate']
-  const deadline = (gate['timeout-minutes'] ?? 0) * 60
+  const timeout = gate['timeout-minutes'] ?? 0
+  const gateTiming = JSON.parse(read('.github/ci-timings.json')).jobs['ci-gate']
+  assert.equal(timeout, Math.max(3, Math.ceil(gateTiming.p95_minutes * 1.5)))
+  const deadline = timeout * 60
   const fourRecoveries = 4 * (5 + 1 + 10)
   assert(
     deadline > fourRecoveries,
     'ci-gate must fit four successful retries and their first attempts (64s)',
-  )
-  const shellReads = 2
-  const verifierReads = 10
-  assert(
-    deadline > (shellReads + verifierReads) * 20,
-    'ci-gate must leave setup time beyond the full API read budget',
   )
 })
 

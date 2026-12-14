@@ -1,31 +1,37 @@
 {
-  "measured_at": "2026-12-01",
+  "measured_at": "2026-12-14",
   "workflow": ".github/workflows/ci.yml",
-  "runs": 13,
-  "first_run": 46735489048,
-  "last_run": 46756161282,
+  "runs": 25,
+  "first_run": 46824762856,
+  "last_run": 49330941933,
   "jobs": {
     "checks": {
-      "runs": 13,
-      "p95_minutes": 1.2833
+      "measured_at": "2026-12-14",
+      "runs": 25,
+      "first_run": 46824762856,
+      "last_run": 49330941933,
+      "run_attempt": 1,
+      "p50_seconds": 65,
+      "p95_minutes": 1.25
     },
     "pr-checks": {
-      "measured_at": "2026-12-03",
-      "runs": 1,
-      "first_run": 47100186963,
-      "last_run": 47100186963,
-      "p95_minutes": 0.1,
-      "samples": [
-        { "run": 47100186963, "job": 144231589651, "seconds": 6 }
-      ]
+      "measured_at": "2026-12-14",
+      "runs": 25,
+      "first_run": 46824762856,
+      "last_run": 49330941933,
+      "run_attempt": 1,
+      "p50_seconds": 5,
+      "p95_minutes": 2.28,
+      "note": "Includes pre-split runs before 47488880961 when pr-checks also ran source-style-report."
     },
     "source-style-report": {
-      "basis": "Combined PR job p95 is the provisional upper bound. Its 141-second sample includes dependency review.",
-      "runs": 7,
+      "measured_at": "2026-12-14",
+      "runs": 20,
+      "first_run": 47488880961,
+      "last_run": 49330941933,
+      "run_attempt": 1,
+      "p50_seconds": 119,
       "p95_minutes": 2.35,
-      "samples": [
-        { "run": 46735489048, "job": 142958093953, "seconds": 141, "report_seconds": 120 }
-      ],
       "pre_consolidation_report": {
         "runs": 6,
         "first_run": 46722129200,
@@ -36,25 +42,46 @@
       }
     },
     "ci-gate": {
+      "measured_at": "2026-12-14",
+      "runs": 25,
+      "first_run": 46824762856,
+      "last_run": 49330941933,
+      "run_attempt": 1,
+      "p50_seconds": 7,
+      "p95_minutes": 0.32
+    },
+    "code-scanning-gate": {
+      "measured_at": "2026-12-14",
+      "runs": 8,
+      "first_run": 47347079418,
+      "last_run": 49372670839,
+      "run_attempt": 1,
+      "p50_seconds": 9,
+      "p95_minutes": 0.2167
+    },
+    "build-and-test": {
+      "measured_at": "2026-12-14",
+      "workflow": ".github/workflows/main-fast.yml",
       "runs": 13,
-      "p95_minutes": 0.2
+      "first_run": 47491277039,
+      "last_run": 48893074899,
+      "run_attempt": 1,
+      "p50_seconds": 28,
+      "p95_minutes": 0.55
     },
     "codeql": {
-      "measured_at": "2026-12-02",
+      "measured_at": "2026-12-14",
       "workflow": ".github/workflows/codeql.yml",
-      "runs": 10,
-      "events": {
-        "pull_request": 6,
-        "push": 4
-      },
-      "first_run": 46825358374,
-      "last_run": 46885925001,
-      "p95_minutes": 1.6,
+      "runs": 9,
+      "first_run": 47347079418,
+      "last_run": 49372670839,
+      "run_attempt": 1,
+      "p95_minutes": 1.5666666666666667,
       "p95_seconds_by_language": {
-        "ruby": 95,
-        "javascript-typescript": 96,
-        "actions": 54,
-        "python": 63
+        "ruby": 94,
+        "javascript-typescript": 84,
+        "actions": 57,
+        "python": 62
       }
     }
   }

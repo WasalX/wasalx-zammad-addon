@@ -5,6 +5,9 @@ outputs:
   cache-hit:
     description: Whether the exact store key was restored.
     value: ${{ steps.store.outputs.cache-hit }}
+  cache-matched-key:
+    description: Store key restored by the cache action, if any.
+    value: ${{ steps.store.outputs.cache-matched-key }}
   cache-primary-key:
     description: Store key used by main to save the cache.
     value: ${{ steps.store.outputs.cache-primary-key }}
