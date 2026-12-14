@@ -14,7 +14,7 @@
     "check:changed": "python3 -I -B scripts/check-changed.py"
   },
   "devDependencies": {
-    "oxlint": "1.96.0",
+    "oxlint": "1.97.0",
     "postcss-html": "2.0.1",
     "prettier": "3.10.2",
     "stylelint": "18.2.0",
