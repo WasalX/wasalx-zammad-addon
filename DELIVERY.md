@@ -1,6 +1,6 @@
 # WasalX Zammad add-on delivery
 
-Follows engineering standard r59.
+Follows engineering standard r60.
 
 WasalX Delivery owns the add-on merge gate, CI and rollback. The platform owns deployment and release. Follow the [shared WasalX delivery rules](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md).
 
@@ -28,15 +28,13 @@ The `checks` job exercises the checked-in verifier through the gate step using f
 
 [Tier 1 selection](.github/actions/ci-selection.py) uses git-native change detection (`fetch-depth: 2`, `git diff --no-renames HEAD^1 HEAD`) after verifying its base and head parents against the event. Inert documentation modifications skip heavy suites. Frontend source changes select the package and sidebar suites. Backend Ruby changes select the package and standalone Ruby suites. Standalone contracts, sidebar tests, and explicit `EXTRA_OWNERS` entries select their owning suites. Changes across suites combine their selections. The `<1s` selector unit test ([tests/test_ci_selection.py](tests/test_ci_selection.py)) verifies inert doc skips, affected-module + dependent selection, fail-open global/unknown triggers, zero orphan test files, and 100% suite coverage.
 
-Only ordinary modifications to mapped files can narrow CI. Workflow and action changes, test infrastructure, shared configuration, manifests and lockfiles, structural changes, unmapped paths, empty diffs and unreadable inputs fail open to the full suite. Main pushes, schedules and dispatches run the full suites. Package build and artifact checks, test ownership, sidebar typecheck and the existing CI gate checks run independently of suite selection. CI restores pinned platform contracts only when the package suite is selected.
+Only ordinary modifications to mapped files can narrow CI. Workflow and action changes, test infrastructure, shared configuration, manifests and lockfiles, structural changes, unmapped paths, empty diffs and unreadable inputs fail open to the full suite. Main pushes, schedules and dispatches run the full suites. Package build and artifact checks, test ownership, sidebar typecheck and the existing CI gate checks run independently of suite selection. CI restores pinned platform contracts only when the package suite is selected. Locally, run `pnpm run check:changed` (reusing [.github/actions/ci-selection.py](.github/actions/ci-selection.py)) to run the suites affected by your branch diff.
 
 The hosted privacy deny check is tracked in [Add-on CI #136](https://github.com/WasalX/wasalx-zammad-addon/issues/136). The publishing App screens public changes before publication with the private deny list. Hosted CI may use public patterns and check the opener while keeping the private list outside Actions.
 
 ## Releases and urgent fixes
 
-Use the [release label categories](.github/release.yml) to organize changes. Publish one GitHub Release per milestone with **Highlights**, **Added**, **Fixed**, **Breaking & Upgrade Notes**, **Security**, and **Milestone & Full Diff**. Omit empty optional sections.
-
-Release-candidate and release tags promote the attested package digest already built for that commit without rebuilding. For urgent production fixes, roll-forward from `main` behind feature flags is the default fast path whenever trunk is shippable. Use a release branch only as a fallback when `main` cannot safely ship; before creating a missing release branch, automated release readiness verifies the allowed dedicated release-branch identity and confirms the target SHA equals the shipped tag commit.
+Use the [release label categories](.github/release.yml) to organize add-on changes. The platform owns release promotion, attested digests, release tagging, and urgent-fix release branches; follow the [platform release rules](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#releases).
 
 ## DEV promotion
 

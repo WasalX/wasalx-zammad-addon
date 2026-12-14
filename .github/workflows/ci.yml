@@ -103,11 +103,11 @@ jobs:
         run: |
           if ! ruby -rminitest -e 'puts RUBY_VERSION' >/dev/null 2>&1; then
             rm -f "$RUNNER_TEMP/ruby-apt.status" "$RUNNER_TEMP/ruby-apt.pid"
+            # Inner bash -c intentionally expands status and $1 at execution time.
+            # shellcheck disable=SC2016
             nohup bash -c '
               status=0
-              if ! (sudo apt-get -o Acquire::Retries=2 update && sudo apt-get -o Acquire::Retries=2 install -y ruby ruby-minitest); then
-                status=$?
-              fi
+              (sudo apt-get -o Acquire::Retries=2 update && sudo apt-get -o Acquire::Retries=2 install -y ruby ruby-minitest) || status=$?
               printf "%s\n" "$status" > "$1"
             ' _ "$RUNNER_TEMP/ruby-apt.status" </dev/null >"$RUNNER_TEMP/ruby-apt.log" 2>&1 &
             printf '%s\n' "$!" > "$RUNNER_TEMP/ruby-apt.pid"

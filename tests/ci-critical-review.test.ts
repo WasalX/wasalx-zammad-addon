@@ -203,6 +203,25 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       missing,
     ],
     [
+      'outbound message admission change without a GO',
+      'zammad-package/app/models/ticket/article/enqueue_communicate_wasalx_job.rb',
+      [],
+      missing,
+    ],
+    [
+      'reply preview authorization change without a GO',
+      'zammad-package/lib/wasalx/reply_preview.rb',
+      [],
+      missing,
+    ],
+    [
+      'source style gate script without a GO',
+      'scripts/check-source-style.py',
+      [],
+      missing,
+    ],
+    ['selector test without a GO', 'tests/test_ci_selection.py', [], missing],
+    [
       'routine frontend UI route change without a GO',
       'zammad-package/app/frontend/apps/desktop/pages/wasalx-groups/routes.ts',
       [],
@@ -358,6 +377,7 @@ const expectedManifestContracts: Record<string, Record<string, unknown>> = {
       'test:package':
         'node --experimental-strip-types --test tests/zammad-package.test.ts tests/ci-test-ownership.test.ts',
       'test:components': 'pnpm --filter @wasalx/zammad-frontend-test test',
+      'check:changed': 'python3 -I -B scripts/check-changed.py',
     },
   },
   'tests/zammad-sidebar-component/package.json': {
