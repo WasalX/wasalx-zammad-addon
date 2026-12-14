@@ -143,6 +143,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
+    pool: 'vmThreads',
+    slowTestThreshold: 200,
     include: [
       'TicketSidebarWasalx.test.ts',
       'WasalxGroups.test.ts',

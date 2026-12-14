@@ -1298,16 +1298,26 @@ class NativeRefreshContract < Minitest::Test
   end
 
   def test_two_concurrent_own_session_checks_send_exactly_one_rotation
-    entered = Queue.new; release = Queue.new
+    entered = Queue.new; observed_in_flight = Queue.new; release = Queue.new
     @response_action = -> { entered << true; release.pop; @response }
+    original_open = Refresh.method(:open)
+    replace(Refresh, :open) do |ciphertext, reference|
+      opened = original_open.call(ciphertext, reference)
+      observed_in_flight << true if opened && opened['phase'] == 'IN_FLIGHT'
+      opened
+    end
     one = Thread.new { allowed }
-    entered.pop
+    assert entered.pop(timeout: 5), 'first check did not enter token rotation'
     two = Thread.new { allowed }
-    sleep 0.1
+    assert observed_in_flight.pop(timeout: 5), 'concurrent check did not observe in-flight rotation'
     release << true
     assert one.value
     assert two.value
     assert_equal 1, @calls.length
+  ensure
+    release << true if defined?(release) && release && release.empty?
+    one&.join(5)
+    two&.join(5)
   end
 
   def test_invalid_or_unknown_grant_denies_only_own_session
