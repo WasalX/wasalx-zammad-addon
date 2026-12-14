@@ -1,18 +1,22 @@
 # frozen_string_literal: true
+
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 WasalX
 require_relative 'zammad-membership-contract'
 require 'securerandom'
 require 'uri'
-load File.join(ENV.fetch('WASALX_TEST_PACKAGE_ROOT', File.expand_path('../zammad-package', __dir__)), 'lib/wasalx/session_refresh.rb')
+load File.join(ENV.fetch('WASALX_TEST_PACKAGE_ROOT', File.expand_path('../zammad-package', __dir__)),
+               'lib/wasalx/session_refresh.rb')
 
 module Exceptions
   class UnprocessableContent < StandardError; end
 end
+
 class UserDevice
   # Pinned native UserDevice.fingerprint_validation; real Rails owns logging.
   def self.fingerprint_validation(fingerprint)
     raise Exceptions::UnprocessableContent if fingerprint.to_s.length > 160
+
     true
   end
 end
@@ -20,9 +24,11 @@ end
 class Setting
   class << self
     attr_accessor :credentials
+
     def get(_name); credentials; end
   end
 end
+
 module Rack
   module Session
     class SessionId
@@ -31,16 +37,20 @@ module Rack
     end
   end
 end
+
 class AssuranceSession < Hash
   attr_accessor :id
+
   def initialize(public_id, user_id)
     super()
     @id = Rack::Session::SessionId.new(public_id)
     self['user_id'] = user_id
   end
+
   def [](key); super(key.to_s); end
   def []=(key, value); super(key.to_s, value); end
   def delete(key); super(key.to_s); end
+
   def destroy
     ActiveRecord::SessionStore::Session.records.delete(id.private_id)
     clear
@@ -67,13 +77,17 @@ class NativeSessionAssuranceContract < Minitest::Test
     Setting.credentials = { 'issuer' => ISSUER, 'identifier' => CLIENT }
     @user = OpenStruct.new(id: 12, active: true, roles: [OpenStruct.new(name: 'Agent'), OpenStruct.new(name: 'Admin')])
     User.record = @user
-    @membership = OpenStruct.new(portal_user_id: '30000000-0000-4000-8000-000000000003', subject: SUBJECT, revision: 4, member_state: 'ACTIVE', portal_role: 'tenant_owner')
+    @membership = OpenStruct.new(portal_user_id: '30000000-0000-4000-8000-000000000003', subject: SUBJECT, revision: 4,
+                                 member_state: 'ACTIVE', portal_role: 'tenant_owner')
     WasalxMembership.records[12] = @membership
     @policy = { 'mfa_required' => true, 'session_timeout_minutes' => 480, 'policy_version' => 2, 'subject' => SUBJECT,
                 'mfa_amr_values' => ['mfa'], 'mfa_acr_values' => [] }
     @token = 'signed-provider-id-token'
-    @proof = { 'issuer' => ISSUER, 'client_id' => CLIENT, 'subject' => SUBJECT, 'auth_time' => Time.now.to_i,
-               'sid' => 'native-idp-sid', 'nonce' => 'initial-oidc-nonce', 'amr' => ['pwd', 'MFA'], 'acr' => 'provider-context', 'token_sha256' => Digest::SHA256.hexdigest(@token) }
+    @proof = {
+      'issuer' => ISSUER, 'client_id' => CLIENT, 'subject' => SUBJECT, 'auth_time' => Time.now.to_i,
+      'sid' => 'native-idp-sid', 'nonce' => 'initial-oidc-nonce', 'amr' => ['pwd', 'MFA'],
+      'acr' => 'provider-context', 'token_sha256' => Digest::SHA256.hexdigest(@token)
+    }
     @session = AssuranceSession.new('owner-a', 12)
     install_session(@session, @proof)
     response!
@@ -90,13 +104,20 @@ class NativeSessionAssuranceContract < Minitest::Test
 
   def install_session(session, proof = nil)
     session['oidc_id_token'] = @token
-    session[Guard::PROOF] = proof.merge('native_user_id' => session['user_id'].to_s, 'rails_session_id' => session.id.private_id,
-      'native_authenticated_at' => Time.now.to_i) if proof
-    ActiveRecord::SessionStore::Session.records[session.id.private_id] = OpenStruct.new(data: session, created_at: Time.now)
+    if proof
+      session[Guard::PROOF] = proof.merge(
+        'native_user_id' => session['user_id'].to_s,
+        'rails_session_id' => session.id.private_id,
+        'native_authenticated_at' => Time.now.to_i
+      )
+    end
+    ActiveRecord::SessionStore::Session.records[session.id.private_id] =
+      OpenStruct.new(data: session, created_at: Time.now)
   end
 
   def allowed?(session = @session, **options)
-    Wasalx::MembershipAccess.allowed?(@user, interactive: true, reference: session.id.private_id, session: session, **options)
+    Wasalx::MembershipAccess.allowed?(@user, interactive: true, reference: session.id.private_id, session: session,
+                                             **options)
   end
 
   def test_all_six_policy_fields_are_mandatory_and_bounded
@@ -203,7 +224,8 @@ class NativeSessionAssuranceContract < Minitest::Test
     refute Wasalx::MembershipAccess.allowed?(@user), 'Missing policy is not accepted for a managed identity'
     response!
     @session.delete(Guard::PROOF)
-    assert Wasalx::MembershipAccess.allowed?(@user), 'Governed noninteractive membership checks do not impersonate a human login'
+    assert Wasalx::MembershipAccess.allowed?(@user),
+           'Governed noninteractive membership checks do not impersonate a human login'
     Wasalx::Client.response = Wasalx::Client::RequestFailed.new
     refute allowed?
     WasalxMembership.records = {}
@@ -212,22 +234,30 @@ class NativeSessionAssuranceContract < Minitest::Test
   end
 
   def strategy(proof_claims = nil)
-    claims = proof_claims || { 'iss' => ISSUER, 'aud' => [CLIENT], 'sub' => SUBJECT, 'auth_time' => Time.now.to_i, 'amr' => ['mfa'] }
+    claims = proof_claims || { 'iss' => ISSUER, 'aud' => [CLIENT], 'sub' => SUBJECT, 'auth_time' => Time.now.to_i,
+                               'amr' => ['mfa'] }
     Class.new do
       attr_accessor :env, :options, :client_options, :session, :claims, :verified, :fail_verification
+
       def initialize(claims)
         @env = {}; @session = {}; @verified = false; @claims = claims
         @options = OpenStruct.new(issuer: NativeSessionAssuranceContract::ISSUER)
         @client_options = OpenStruct.new(identifier: NativeSessionAssuranceContract::CLIENT)
       end
+
       def request_phase; :provider_request_phase; end
+
       private
+
       def verify_id_token!(token)
         raise 'provider signature/issuer/nonce validation failed' if fail_verification
+
         @verified = true if token
       end
+
       def decode_id_token(_token)
         raise 'capture ran before successful provider verification' unless verified
+
         OpenStruct.new(raw_attributes: claims)
       end
       prepend Wasalx::SessionAssurance::OidcVerification
@@ -256,12 +286,15 @@ class NativeSessionAssuranceContract < Minitest::Test
   def callback
     controller = Class.new do
       attr_accessor :request, :session, :native_calls, :rendered, :events, :redirected_to
+
       def initialize; @native_calls = 0; @events = []; end
+
       def reset_session
         @events << [:reset_session, session.id.private_id]
         session.destroy
         self.session = AssuranceSession.new("renewed-#{SecureRandom.hex(16)}", nil)
       end
+
       def create_omniauth
         @native_calls += 1
         # Pinned create_omniauth/current_user_set does not rotate the ID.
@@ -280,6 +313,7 @@ class NativeSessionAssuranceContract < Minitest::Test
         redirect_after_omniauth('/#')
         :native_callback
       end
+
       # Same pinned redirect_after_omniauth branch/consumption order; redirect_to
       # is observed locally rather than issuing an HTTP response in this fixture.
       def redirect_after_omniauth(default_url)
@@ -290,12 +324,22 @@ class NativeSessionAssuranceContract < Minitest::Test
           self.redirected_to = default_url
         end
       end
+
       def render(**options); self.rendered = options; :verification_screen; end
       prepend Wasalx::SessionAssurance::OidcCallback
     end.new
     controller.session = @session
-    controller.request = OpenStruct.new(env: { 'omniauth.auth' => { 'provider' => 'openid_connect', 'uid' => SUBJECT,
-      'credentials' => { 'id_token' => @token, 'refresh_token' => 'native-own-refresh' }, 'extra' => { 'raw_info' => { 'amr' => ['mfa'], 'sid' => 'native-idp-sid' } } }, Guard::CALLBACK => @proof.dup })
+    controller.request = OpenStruct.new(
+      env: {
+        'omniauth.auth' => {
+          'provider' => 'openid_connect',
+          'uid' => SUBJECT,
+          'credentials' => { 'id_token' => @token, 'refresh_token' => 'native-own-refresh' },
+          'extra' => { 'raw_info' => { 'amr' => ['mfa'], 'sid' => 'native-idp-sid' } }
+        },
+        Guard::CALLBACK => @proof.dup
+      }
+    )
     Wasalx::Client.response = { 'enabled' => true, 'native_user_id' => '12', 'authentication_policy' => @policy }
     controller
   end
@@ -313,7 +357,8 @@ class NativeSessionAssuranceContract < Minitest::Test
     assert_equal :native_callback, controller.create_omniauth
     assert_equal 1, controller.native_calls
     @session = controller.session
-    assert_equal [[:reset_session, old_reference], [:native_callback, @session.id.private_id, ['user_id']]], controller.events
+    assert_equal [[:reset_session, old_reference], [:native_callback, @session.id.private_id, ['user_id']]],
+                 controller.events
     refute_equal old_reference, @session.id.private_id
     assert_equal @session.id.private_id, @session[Guard::PROOF]['rails_session_id']
     assert_equal '12', @session[Guard::PROOF]['native_user_id']
@@ -339,7 +384,8 @@ class NativeSessionAssuranceContract < Minitest::Test
   end
 
   def test_callback_userinfo_or_substituted_token_cannot_grant_native_login
-    [nil, @proof.merge('token_sha256' => Digest::SHA256.hexdigest('foreign')), @proof.merge('amr' => ['pwd'])].each do |proof|
+    [nil, @proof.merge('token_sha256' => Digest::SHA256.hexdigest('foreign')),
+     @proof.merge('amr' => ['pwd'])].each do |proof|
       controller = callback
       controller.request.env[Guard::CALLBACK] = proof
       assert_equal :verification_screen, controller.create_omniauth
@@ -462,7 +508,7 @@ class NativeSessionAssuranceContract < Minitest::Test
     @session.delete(Guard::PROOF)
     refute allowed?, 'An old managed OIDC session must enroll through normal SSO'
     @session[Guard::NATIVE_LOGIN] = { 'native_user_id' => '12', 'rails_session_id' => @session.id.private_id,
-      'native_authenticated_at' => Time.now.to_i }
+                                      'native_authenticated_at' => Time.now.to_i }
     assert allowed?, 'A separately authenticated native password session keeps its own original policy'
   end
 
@@ -486,6 +532,7 @@ class NativeSessionAssuranceContract < Minitest::Test
   def channel(reference)
     instance = Class.new do
       attr_accessor :connection, :current_user, :executed, :transmitted
+
       def execute(_data); @executed = true; end
       def transmit(_data, **_options); @transmitted = true; end
       prepend Wasalx::MembershipAccess::CableChannel
@@ -530,9 +577,12 @@ class NativeSessionAssuranceContract < Minitest::Test
   def test_legacy_login_binds_only_server_created_same_user_data_and_clears_thread_on_failure
     native = Class.new do
       attr_accessor :payload, :created, :fail_login
+
       def initialize(public_id); @payload = { 'session_id' => public_id }; end
+
       def run
         raise 'native login failed' if fail_login
+
         data = { 'id' => 12 }
         self.created = Class.new do
           def self.create(_id, data, _meta); data; end
@@ -556,8 +606,11 @@ class NativeSessionAssuranceContract < Minitest::Test
   def test_modern_connection_binds_original_cookie_and_rejects_deleted_or_foreign_session
     connection = Class.new do
       attr_accessor :user, :public_id
+
       def initialize(user); @user = user; @public_id = 'owner-a'; end
+
       private
+
       def find_verified_user; user; end
       def session_id; public_id; end
       def reject_unauthorized_connection; raise Exceptions::NotAuthorized; end
@@ -575,11 +628,15 @@ class NativeSessionAssuranceContract < Minitest::Test
   def public_cable_connection(user: nil, cookie: nil)
     Class.new do
       attr_accessor :native_user, :public_id, :current_user, :closed
+
       def initialize(user, cookie); @native_user = user; @public_id = cookie; end
+
       def connect
         return if session_id.nil?
+
         self.current_user = find_verified_user
       end
+
       def close(reconnect:); @closed = !reconnect; end
 
       private
@@ -605,7 +662,8 @@ class NativeSessionAssuranceContract < Minitest::Test
       assert instance.executed
       assert instance.transmitted
       refute connection.closed
-      refute Wasalx::MembershipAccess.allowed?(nil, interactive: true), 'Public schema dispatch must not grant interactive membership'
+      refute Wasalx::MembershipAccess.allowed?(nil, interactive: true),
+             'Public schema dispatch must not grant interactive membership'
     end
   end
 
@@ -690,6 +748,7 @@ class NativeSessionAssuranceContract < Minitest::Test
     refute allowed?
     controller = Class.new do
       attr_accessor :session
+
       def initiate_session_for(_user, _type); :native_login; end
       prepend Wasalx::SessionAssurance::OidcCallback
     end.new
@@ -721,6 +780,7 @@ class NativeSessionAssuranceContract < Minitest::Test
     install_session(other, @proof)
     controller = Class.new(SessionsController) do
       attr_accessor :session
+
       # The pinned destroy action calls native OidcDatabase.destroy_session;
       # it never calls authentication_check_prerequesits (unlike admin actions).
       def destroy; session.destroy; :native_own_signout; end
@@ -752,6 +812,7 @@ class NativeSessionAssuranceContract < Minitest::Test
   def test_http_required_human_tokens_deny_but_exact_machine_token_path_is_unchanged
     controller = Class.new do
       attr_accessor :session
+
       def authentication_check_prerequesits(_user, _type); :native_authenticated; end
       prepend Wasalx::MembershipAccess::Authentication
     end.new
@@ -778,6 +839,7 @@ class NativeSessionAssuranceContract < Minitest::Test
   def test_first_native_password_login_is_preserved_only_for_a_nonrequired_role
     controller = Class.new(SessionsController) do
       attr_accessor :session
+
       def action_name; 'create'; end
       def authentication_check_prerequesits(_user, _type); :native_authenticated; end
       prepend Wasalx::MembershipAccess::Authentication
@@ -792,11 +854,13 @@ class NativeSessionAssuranceContract < Minitest::Test
     ['s' * 256, 's' * 320, 'opaque subject with internal spaces', "\u{1f600}" * 160].each do |subject|
       assert Guard.subject?(subject)
       assert Guard.policy(@policy.merge('subject' => subject))
-      instance = strategy('iss' => ISSUER, 'aud' => CLIENT, 'sub' => subject, 'auth_time' => Time.now.to_i, 'amr' => ['mfa'])
+      instance = strategy('iss' => ISSUER, 'aud' => CLIENT, 'sub' => subject, 'auth_time' => Time.now.to_i,
+                          'amr' => ['mfa'])
       instance.send(:verify_id_token!, @token)
       assert_equal subject, instance.env[Guard::CALLBACK]['subject']
     end
-    ['', 's' * 321, ' leading', 'trailing ', "\u00a0boundary", "boundary\u3000", "internal\ncontrol", "internal\u200bformat", "\u{1f600}" * 161].each do |subject|
+    ['', 's' * 321, ' leading', 'trailing ', "\u00a0boundary", "boundary\u3000", "internal\ncontrol",
+     "internal\u200bformat", "\u{1f600}" * 161].each do |subject|
       refute Guard.subject?(subject), subject.inspect
       refute Guard.policy(@policy.merge('subject' => subject)), subject.inspect
     end
@@ -820,7 +884,8 @@ class NativeSessionAssuranceContract < Minitest::Test
   end
 
   def test_rotation_retains_only_core_approved_oauth_continuation_until_native_redirect_consumes_it
-    ['/oauth/authorize', '/oauth/authorize?client_id=native-test', '/oauth/authorize/consent', '/oauth/authorize#finish'].each do |path|
+    ['/oauth/authorize', '/oauth/authorize?client_id=native-test', '/oauth/authorize/consent',
+     '/oauth/authorize#finish'].each do |path|
       @session[:doorkeeper_return_to] = path
       @session['unrelated_old_state'] = 'not-copied'
       old_reference = @session.id.private_id
@@ -863,7 +928,9 @@ class NativeSessionAssuranceContract
     Class.new(GraphqlController) do
       attr_accessor :session, :optional_type, :native_error
       attr_reader :resets, :native_calls, :guest_context
+
       def initialize(session)
+        super()
         @session = session
         @resets = @native_calls = 0
         @optional_type = 'session'
@@ -876,8 +943,10 @@ class NativeSessionAssuranceContract
       def authentication_check_only
         raise native_error if native_error
         return false unless session[:user_id]
+
         user = User.find_by(id: session[:user_id])
         return false unless user
+
         authentication_check_prerequesits(user, optional_type)
       end
 
@@ -907,7 +976,9 @@ class NativeSessionAssuranceContract
     other = AssuranceSession.new('other-owner-session', 12)
     install_session(other, @proof)
     controller = graphql_bootstrap_controller
-    %i[@_current_user @_user_on_behalf @_token @_token_auth @_auth_type].each { |key| controller.instance_variable_set(key, @user) }
+    %i[@_current_user @_user_on_behalf @_token @_token_auth @_auth_type].each { |key|
+      controller.instance_variable_set(key, @user)
+    }
     refute controller.send(:authentication_check_only)
     assert_equal 1, controller.resets
     assert_equal 0, controller.native_calls
@@ -965,9 +1036,11 @@ class NativeSessionAssuranceContract
     @session.delete(Guard::PROOF)
     controller = Class.new do
       attr_accessor :session
+
       def authentication_check_only
         authentication_check_prerequesits(User.find_by(id: session[:user_id]), 'session')
       end
+
       def authentication_check_prerequesits(*); raise 'Native must not execute'; end
       def reset_session; raise 'Other controller must not reset'; end
       prepend Wasalx::MembershipAccess::Authentication
@@ -994,15 +1067,15 @@ require 'minitest/autorun'
 require 'openssl'
 require 'base64'
 require 'ostruct'
-require 'thread'
 
 # Exact openid_connect 2.3.1 lexical hierarchy. This is the gem's own
 # OpenIDConnect::Exception, not Ruby's top-level ::Exception.
 module OpenIDConnect
   class Exception < StandardError; end
+
   class ResponseObject
     class IdToken
-      class InvalidToken < Exception; end
+      class InvalidToken < OpenIDConnect::Exception; end
       class ExpiredToken < InvalidToken; end
       class InvalidIssuer < InvalidToken; end
       class InvalidNonce < InvalidToken; end
@@ -1021,6 +1094,7 @@ module RefreshFixtures
   # API-compatible local AEAD fixture; the product uses Rails MessageEncryptor.
   class Cipher
     def initialize; @key = OpenSSL::Random.random_bytes(32); end
+
     def encrypt_and_sign(value, purpose:)
       cipher = OpenSSL::Cipher.new('aes-256-gcm').encrypt
       cipher.key = @key
@@ -1029,6 +1103,7 @@ module RefreshFixtures
       encrypted = cipher.update(JSON.generate(value)) + cipher.final
       Base64.strict_encode64(iv + cipher.auth_tag + encrypted)
     end
+
     def decrypt_and_verify(value, purpose:)
       bytes = Base64.strict_decode64(value)
       cipher = OpenSSL::Cipher.new('aes-256-gcm').decrypt
@@ -1041,23 +1116,27 @@ module RefreshFixtures
   class Repository
     attr_reader :records, :posts
     attr_accessor :fail_write, :outer_transaction
+
     def initialize
       @records = {}; @posts = []; @locks = Hash.new { |hash, key| hash[key] = Mutex.new }
     end
+
     def seed(reference, proof, checked_at: Time.now.to_i - Refresh::INTERVAL - 1)
       data = { 'user_id' => proof['native_user_id'], 'oidc_sid' => proof['sid'],
-        'oidc_id_token' => 'original-signed-fixture', Guard::PROOF => proof }
+               'oidc_id_token' => 'original-signed-fixture', Guard::PROOF => proof }
       @records[reference] = { id: @records.length + 1, data: data, cipher: nil }
       handle = find_by(session_id: reference)
       state = { 'phase' => 'READY', 'proof' => proof, 'refresh_token' => 'initial-refresh', 'checked_at' => checked_at }
       handle.with_lock { Refresh.write!(handle, state, reference) }
       handle
     end
+
     def uncached; yield; end
     def connection; self; end
     def transaction_open?; !!outer_transaction; end
     def find_by(session_id:); @records.key?(session_id) ? Row.new(self, session_id) : nil; end
     def where(**criteria); Scope.new(self, criteria); end
+
     def with_lock(reference)
       @locks[reference].synchronize do
         previous = Thread.current[:refresh_fixture_row_lock]
@@ -1069,6 +1148,7 @@ module RefreshFixtures
         end
       end
     end
+
     class Row
       def initialize(repo, reference); @repo = repo; @reference = reference; end
       def id; @repo.records.fetch(@reference)[:id]; end
@@ -1076,21 +1156,28 @@ module RefreshFixtures
       def read_attribute(_column); @repo.records.fetch(@reference)[:cipher]; end
       def with_lock; @repo.with_lock(@reference) { yield }; end
     end
+
     class Scope
       def initialize(repo, criteria); @repo = repo; @criteria = criteria; end
+
       def target
         entry = @repo.records[@criteria[:session_id]]
         entry if entry && (!@criteria.key?(:id) || entry[:id] == @criteria[:id])
       end
+
       def update_all(values)
         raise 'fixture database persistence failed' if @repo.fail_write
+
         entry = target
         return 0 unless entry
+
         entry[:cipher] = values.fetch(Refresh::COLUMN)
         1
       end
+
       def delete_all
         return 0 unless target
+
         @repo.records.delete(@criteria[:session_id]); 1
       end
     end
@@ -1104,28 +1191,41 @@ module RefreshFixtures
 
   class Decoded
     attr_reader :raw_attributes
+
     def initialize(claims); @raw_attributes = claims; end
+
     # Exact pinned IdToken.verify! predicates, with fixture errors only.
     def verify!(expected = {})
-      raise OpenIDConnect::ResponseObject::IdToken::ExpiredToken, 'Expired' unless raw_attributes['exp'].to_i > Time.now.to_i
-      raise OpenIDConnect::ResponseObject::IdToken::InvalidIssuer, 'Issuer' unless raw_attributes['iss'] == expected[:issuer]
-      raise OpenIDConnect::ResponseObject::IdToken::InvalidNonce, 'Nonce' unless raw_attributes['nonce'] == expected[:nonce]
-      raise OpenIDConnect::ResponseObject::IdToken::InvalidAudience, 'Audience' unless Array(raw_attributes['aud']).include?(expected[:client_id])
+      raise OpenIDConnect::ResponseObject::IdToken::ExpiredToken,
+            'Expired' unless raw_attributes['exp'].to_i > Time.now.to_i
+      raise OpenIDConnect::ResponseObject::IdToken::InvalidIssuer,
+            'Issuer' unless raw_attributes['iss'] == expected[:issuer]
+      raise OpenIDConnect::ResponseObject::IdToken::InvalidNonce,
+            'Nonce' unless raw_attributes['nonce'] == expected[:nonce]
+      raise OpenIDConnect::ResponseObject::IdToken::InvalidAudience,
+            'Audience' unless Array(raw_attributes['aud']).include?(expected[:client_id])
+
       true
     end
   end
 
   class Strategy
     attr_reader :options
+
     def initialize(_app)
       @options = OpenStruct.new(issuer: ISSUER, client_auth_method: 'not_required', client_options: OpenStruct.new(
-        identifier: CLIENT, token_endpoint: "#{ISSUER}/protocol/openid-connect/token", secret: nil))
+        identifier: CLIENT, token_endpoint: "#{ISSUER}/protocol/openid-connect/token", secret: nil
+      ))
     end
+
     def discover!; end
+
     def decode_id_token(token)
       header, body, signature = token.split('.')
       algorithm = JSON.parse(Base64.urlsafe_decode64(header)).fetch('alg')
-      raise 'Signature' unless algorithm == 'RS256' && KEY.verify('SHA256', Base64.urlsafe_decode64(signature), "#{header}.#{body}")
+      raise 'Signature' unless algorithm == 'RS256' && KEY.verify('SHA256', Base64.urlsafe_decode64(signature),
+                                                                  "#{header}.#{body}")
+
       Decoded.new(JSON.parse(Base64.urlsafe_decode64(body)))
     end
   end
@@ -1134,25 +1234,31 @@ module RefreshFixtures
   # record emulates only data persistence; AR readonly filtering is separate.
   class NativeWriter
     attr_reader :saved_data, :save_calls
+
     def initialize(repo, reference, native_result: true)
       @repo = repo; @reference = reference; @native_result = native_result; @save_calls = 0
     end
+
     def logger; self; end
     def silence; yield; end
     def get_session_model(_request, sid); [self, sid]; end
     def data=(value); @saved_data = value; end
     def data; @saved_data; end
+
     def save
       @save_calls += 1
       return false unless @native_result
+
       @repo.records.fetch(@reference)[:data] = @saved_data
       true
     end
-    def write_session(request, sid, session_data, options)
+
+    def write_session(request, sid, session_data, _options)
       logger.silence do
         record, sid = get_session_model(request, sid)
         record.data = session_data
         return false unless record.save
+
         session_data = record.data
         if session_data && session_data.respond_to?(:each_value)
           session_data.each_value do |obj|
@@ -1166,6 +1272,7 @@ module RefreshFixtures
 
   class Response
     attr_reader :code
+
     def initialize(code, chunks); @code = code; @chunks = chunks; end
     def read_body; @chunks.each { |chunk| yield chunk }; end
   end
@@ -1173,12 +1280,15 @@ module RefreshFixtures
   class Http
     attr_accessor :use_ssl, :verify_mode, :open_timeout, :read_timeout, :write_timeout, :max_retries
     attr_reader :requests, :closed
+
     def initialize(response); @response = response; @requests = []; end
+
     def start
       yield self
     ensure
       @closed = true
     end
+
     def request(request); @requests << request; yield @response; end
   end
 
@@ -1187,6 +1297,7 @@ module RefreshFixtures
     def self.readonly_attribute?(name); name == Refresh::COLUMN; end
     def self.counter_cache_column?(_name); false; end
     def column_for_attribute(_name); OpenStruct.new(virtual?: false); end
+
     # Exact installed ActiveRecord 8.0.5.1 attribute_methods.rb:508-515.
     def attributes_for_update(attribute_names)
       attribute_names &= self.class.column_names
@@ -1210,13 +1321,17 @@ class NativeRefreshContract < Minitest::Test
   def setup
     @repo = Repository.new
     @cipher = Cipher.new
-    @proof = { 'issuer' => ISSUER, 'client_id' => CLIENT, 'subject' => 'same-subject', 'sid' => 'same-idp-session',
-      'nonce' => 'original-nonce', 'auth_time' => Time.now.to_i - 300, 'native_authenticated_at' => Time.now.to_i - 300,
+    @proof = {
+      'issuer' => ISSUER, 'client_id' => CLIENT, 'subject' => 'same-subject', 'sid' => 'same-idp-session',
+      'nonce' => 'original-nonce', 'auth_time' => Time.now.to_i - 300,
+      'native_authenticated_at' => Time.now.to_i - 300,
       'native_user_id' => '19', 'rails_session_id' => 'own-private-session',
-      'token_sha256' => Digest::SHA256.hexdigest('original-signed-fixture') }
+      'token_sha256' => Digest::SHA256.hexdigest('original-signed-fixture')
+    }
     @claims = { 'iss' => ISSUER, 'aud' => CLIENT, 'sub' => 'same-subject', 'sid' => 'same-idp-session',
-      'auth_time' => @proof['auth_time'], 'iat' => Time.now.to_i, 'exp' => Time.now.to_i + 300 }
-    @response = { 'id_token' => RefreshFixtures.sign(@claims), 'refresh_token' => 'rotated-refresh', 'token_type' => 'Bearer' }
+                'auth_time' => @proof['auth_time'], 'iat' => Time.now.to_i, 'exp' => Time.now.to_i + 300 }
+    @response = { 'id_token' => RefreshFixtures.sign(@claims), 'refresh_token' => 'rotated-refresh',
+                  'token_type' => 'Bearer' }
     @calls = []
     @response_action = -> { @response }
     @restore = {}
@@ -1245,6 +1360,7 @@ class NativeRefreshContract < Minitest::Test
   end
 
   def allowed; Refresh.allowed?(@proof['rails_session_id'], @proof); end
+
   def state(reference = @proof['rails_session_id'])
     Refresh.open(@repo.records.fetch(reference)[:cipher], reference)
   end
@@ -1271,7 +1387,7 @@ class NativeRefreshContract < Minitest::Test
     after_original_deadline = original['auth_time'] + 480 * 60 + 1
     refute Guard.recent?(state['proof']['auth_time'], policy, after_original_deadline)
     assert Guard.recent?(original['auth_time'] + 120, policy, after_original_deadline),
-      'using the newer provider time would incorrectly extend the native age'
+           'using the newer provider time would incorrectly extend the native age'
   end
 
   def test_intent_is_durable_and_contains_no_replayable_grant_before_provider_effect
@@ -1290,8 +1406,10 @@ class NativeRefreshContract < Minitest::Test
 
   def test_existing_in_flight_never_replays_even_if_process_died_before_sending
     record = @repo.find_by(session_id: @proof['rails_session_id'])
-    old = state.reject { |key, _| key == 'refresh_token' }.merge('phase' => 'IN_FLIGHT', 'operation' => 'lost-process',
-      'started_at' => Time.now.to_i - Refresh::WAIT_LIMIT - 1)
+    old = state.reject { |key, _| key == 'refresh_token' }.merge(
+      'phase' => 'IN_FLIGHT', 'operation' => 'lost-process',
+      'started_at' => Time.now.to_i - Refresh::WAIT_LIMIT - 1
+    )
     record.with_lock { Refresh.write!(record, old, @proof['rails_session_id']) }
     refute allowed
     assert_empty @calls
@@ -1394,7 +1512,11 @@ class NativeRefreshContract < Minitest::Test
       ->(options) { options.client_options.identifier = 'foreign' },
       ->(options) { options.client_options.token_endpoint = 'http://identity.example.test/token' },
       ->(options) { options.client_options.token_endpoint = 'https://foreign.example.test/token' },
-      ->(options) { options.client_options.token_endpoint = ['https', '://', 'user', ':', 'password', '@', 'identity.example.test', '/', 'token'].join("") },
+      ->(options) {
+        options.client_options.token_endpoint = [
+          'https', '://', 'user', ':', 'password', '@', 'identity.example.test', '/', 'token'
+        ].join("")
+      },
       ->(options) { options.client_options.token_endpoint += '#fragment' },
       ->(options) { options.client_options.secret = 'unsupported-secret' },
       ->(options) { options.client_auth_method = 'jwt_bearer' }
@@ -1476,7 +1598,7 @@ class NativeRefreshContract < Minitest::Test
     user = OpenStruct.new(id: '19')
     membership = OpenStruct.new(subject: @proof['subject'])
     policy = { 'mfa_required' => true, 'session_timeout_minutes' => 15, 'policy_version' => 1,
-      'subject' => @proof['subject'], 'mfa_amr_values' => ['mfa'], 'mfa_acr_values' => [] }
+               'subject' => @proof['subject'], 'mfa_amr_values' => ['mfa'], 'mfa_acr_values' => [] }
     stale = @proof.merge('auth_time' => Time.now.to_i - 901, 'amr' => ['mfa'])
     @repo.seed(stale['rails_session_id'], stale)
     stored = @repo.find_by(session_id: stale['rails_session_id'])
@@ -1493,17 +1615,19 @@ class NativeRefreshContract < Minitest::Test
     user = OpenStruct.new(id: '19')
     membership = OpenStruct.new(subject: @proof['subject'])
     policy = { 'mfa_required' => true, 'session_timeout_minutes' => 15, 'policy_version' => 1,
-      'subject' => @proof['subject'], 'mfa_amr_values' => ['mfa'], 'mfa_acr_values' => [] }
+               'subject' => @proof['subject'], 'mfa_amr_values' => ['mfa'], 'mfa_acr_values' => [] }
     @proof['amr'] = ['mfa']
     @repo.seed(@proof['rails_session_id'], @proof)
     stored = @repo.find_by(session_id: @proof['rails_session_id'])
     replace(Guard, :stored_session) { |*_args| stored }
-    assert Guard.allowed?(user, membership, { 'authentication_policy' => policy }, reference: @proof['rails_session_id'])
+    assert Guard.allowed?(user, membership, { 'authentication_policy' => policy },
+                          reference: @proof['rails_session_id'])
     assert_equal 1, @calls.length
     before = state['proof'].dup
     assert_equal @proof['auth_time'], before['auth_time']
     @proof['amr'] = ['pwd']
-    refute Guard.allowed?(user, membership, { 'authentication_policy' => policy }, reference: @proof['rails_session_id'])
+    refute Guard.allowed?(user, membership, { 'authentication_policy' => policy },
+                          reference: @proof['rails_session_id'])
     assert_equal 1, @calls.length, 'refresh cannot manufacture a stronger original authentication'
   end
 
@@ -1540,7 +1664,8 @@ class NativeRefreshContract < Minitest::Test
     before = @repo.records[reference][:cipher].dup
     writer = Class.new(NativeWriter) { prepend Refresh::Store }.new(@repo, reference, native_result: false)
     request = OpenStruct.new(env: { Refresh::PENDING => { 'proof' => @proof, 'refresh_token' => 'initial-refresh' } })
-    refute writer.send(:write_session, request, OpenStruct.new(private_id: reference), @repo.records[reference][:data], {})
+    refute writer.send(:write_session, request, OpenStruct.new(private_id: reference), @repo.records[reference][:data],
+                       {})
     assert_equal before, @repo.records[reference][:cipher]
     refute Refresh.enroll!(reference, { 'proof' => @proof, 'refresh_token' => 'substitute' })
     refute @repo.records.key?(reference)
@@ -1558,7 +1683,8 @@ class NativeRefreshContract < Minitest::Test
     assert_equal 1, http.requests.length
     request = http.requests.first
     assert_instance_of Net::HTTP::Post, request
-    assert_equal({ 'grant_type' => 'refresh_token', 'client_id' => CLIENT, 'refresh_token' => 'refresh-credential' }, URI.decode_www_form(request.body).to_h)
+    assert_equal({ 'grant_type' => 'refresh_token', 'client_id' => CLIENT, 'refresh_token' => 'refresh-credential' },
+                 URI.decode_www_form(request.body).to_h)
     refute request.key?('Authorization')
     assert http.use_ssl
     assert_equal OpenSSL::SSL::VERIFY_PEER, http.verify_mode
@@ -1620,20 +1746,26 @@ module RefreshSurfaceFixtures
     class << self
       def filter_attributes
         return @filter_attributes if defined?(@filter_attributes)
+
         superclass.respond_to?(:filter_attributes) ? superclass.filter_attributes : []
       end
+
       def filter_attributes=(value); @filter_attributes = value; end
       def attr_readonly(name); @readonly = (readonly_attributes + [name]).uniq; end
+
       def readonly_attributes
         return @readonly if defined?(@readonly)
+
         superclass.respond_to?(:readonly_attributes) ? superclass.readonly_attributes : []
       end
     end
     attr_reader :attributes, :received_options
+
     def initialize(attributes); @attributes = attributes; end
     def read_attribute(name); attributes.fetch(name); end
     def label; 'native-label'; end
     def wasalx_oidc_refresh_state; read_attribute(Wasalx::SessionRefresh::COLUMN); end
+
     def serializable_hash(options = nil)
       @received_options = options
       names = attributes.keys
@@ -1643,6 +1775,7 @@ module RefreshSurfaceFixtures
         Array(options && options[:methods]).each { |name| result[name.to_s] = public_send(name) }
       end
     end
+
     def as_json(options = nil); serializable_hash(options); end
     def to_json(*arguments); as_json.to_json(*arguments); end
   end
@@ -1650,16 +1783,21 @@ module RefreshSurfaceFixtures
   class Schema
     attr_accessor :column, :write_error, :read_error
     attr_reader :adds, :queries
+
     def initialize(column = nil); @column = column; @adds = []; @queries = []; end
     def connection; self; end
+
     def columns(table)
       @queries << table
       raise read_error if read_error
+
       [column].compact
     end
+
     def add_column(table, name, type, **options)
       @adds << [table, name, type, options]
       raise write_error if write_error
+
       @column = Column.new(name: name.to_s, type: type, null: options.fetch(:null), default: options.fetch(:default))
     end
   end
@@ -1705,9 +1843,12 @@ class NativeRefreshSurfaceContract < Minitest::Test
     rows = Class.new do
       class << self
         attr_accessor :column, :resets
+
         def reset_column_information; self.resets = (resets || 0) + 1; end
+
         def columns_hash
           raise 'schema cache was not reset' unless resets == 1
+
           column ? { Wasalx::SessionRefresh::COLUMN => column } : {}
         end
       end
@@ -1716,9 +1857,10 @@ class NativeRefreshSurfaceContract < Minitest::Test
     source = File.read(File.expand_path('../infra/docker/full/zammad/verify-package.rb', __dir__))
     block = source.match(/^refresh_migration = [^\n]+\nif seen_locations\[refresh_migration\]\n.*?^end\n/m)
     raise 'conditional refresh verification block absent' unless block
+
     scope = binding
     scope.local_variable_set(:seen_locations, owned ? { MIGRATION => true } : {})
-    with_constant(ActiveRecord::SessionStore, :Session, rows) { eval(block[0], scope, 'verify-package.rb', 1) }
+    with_constant(ActiveRecord::SessionStore, :Session, rows) { scope.eval(block[0], 'verify-package.rb', 1) }
     rows.resets
   end
 
@@ -1742,7 +1884,8 @@ class NativeRefreshSurfaceContract < Minitest::Test
     with_models do |_base, rows, _native|
       Refresh.protect_models!
       row = rows.new('id' => 7, 'data' => { 'user_id' => 19 }, Refresh::COLUMN => 'synthetic-encrypted-state')
-      options = { only: [:id, Refresh::COLUMN.to_sym], methods: [:wasalx_oidc_refresh_state, :label], include: :unrelated }.freeze
+      options = { only: [:id, Refresh::COLUMN.to_sym], methods: [:wasalx_oidc_refresh_state, :label],
+                  include: :unrelated }.freeze
       before = Marshal.dump(options)
       assert_equal({ 'id' => 7, 'label' => 'native-label' }, row.serializable_hash(options))
       assert_same options, row.received_options
