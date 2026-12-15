@@ -179,7 +179,7 @@ jobs:
             jq -ce 'select(type == "object" and length > 0)' |
             sed 's/^/wall=/' >> "$GITHUB_OUTPUT"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.integrity == 'miss'
         with:
           path: ${{ env.PNPM_STORE_PATH }}
           key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
@@ -194,21 +194,17 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           ACTIONLINT_EXACT: ${{ steps.actionlint-cache.outputs.cache-hit }}
-          PNPM_EXACT: ${{ steps.pnpm-cache.outputs.cache-hit }}
-          PNPM_MATCHED: ${{ steps.pnpm-cache.outputs.cache-matched-key != '' }}
+          PNPM_INTEGRITY: ${{ steps.pnpm-cache.outputs.integrity }}
           SOURCE_HOOK_EXACT: ${{ steps.source-hook-cache.outputs.cache-hit }}
         run: |
           actionlint_cache=miss
           if [[ "$ACTIONLINT_EXACT" == true ]]; then
             actionlint_cache=exact-hit
           fi
-          if [[ "$PNPM_EXACT" == true ]]; then
-            pnpm_cache=exact-hit
-          elif [[ "$PNPM_MATCHED" == true ]]; then
-            pnpm_cache=fallback-hit
-          else
-            pnpm_cache=miss
-          fi
+          case "$PNPM_INTEGRITY" in
+            verified|sampled|discarded|miss) pnpm_cache=$PNPM_INTEGRITY ;;
+            *) exit 1 ;;
+          esac
           source_hook_cache=miss
           if [[ "$SOURCE_HOOK_EXACT" == true ]]; then
             source_hook_cache=exact-hit

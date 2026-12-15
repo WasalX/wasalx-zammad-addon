@@ -10,6 +10,9 @@
   "attribution": "Directly changed file with no shared slowdown among unchanged controls.",
   "cohorts": {
     "full": {
+      "healthy_run": "49576810684",
+      "previous_run": "49578983656",
+      "lineage": {},
       "profile": {
         "suite": "ci",
         "environment": "ubuntu-24.04",

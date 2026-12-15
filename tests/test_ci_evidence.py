@@ -46,6 +46,11 @@ class Evidence(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 verify({**record, key: replacement}, record["context"], {"node": {"a"}})
+        with (
+            patch.dict(record["legs"]["node"], reused=["a"]),
+            self.assertRaises(ValueError),
+        ):
+            verify(record, record["context"], {"node": {"a"}})
         cancelled = copy.deepcopy(record)
         cancelled["legs"]["node"]["results"][0][1] = "cancelled"
         with self.assertRaises(ValueError):
@@ -813,3 +818,256 @@ class Cost(unittest.TestCase):
         self.assertIn('"$RUNNER_TEMP/ci-evidence.py" gate', gate)
         self.assertNotIn(" -B .github/actions/ci-evidence.py", gate)
         self.assertIn("needs.confirmation.outputs.reports", gate)
+
+
+class Monitoring(unittest.TestCase):
+    def setUp(self):
+        import json
+        from datetime import datetime
+
+        self.routes = json.loads(Path(".github/ci-evidence/routes.json").read_text())
+        self.assertEqual(
+            list(self.routes["rules"]),
+            [
+                "ci.pr_feedback",
+                "ci.job_wait",
+                "ci.job_setup",
+                "ci.tier3_wall_clock",
+                "ci.job_limits",
+                "ci.shard_skew",
+                "ci.low_reduction_ratio",
+            ],
+        )
+        self.assertEqual(set(self.routes["rules"].values()), {"synthetic:Delivery"})
+        self.assertEqual(self.routes["healthy_llm_turns"], 0)
+        self.assertEqual(self.routes["review"]["window_days"], 30)
+        self.now = datetime.fromisoformat("2026-12-15T12:00:00+00:00")
+        self.rows = [
+            dict(id=name, status="PASS", complete=True, evidence="", metrics={})
+            for name in self.routes["rules"]
+        ]
+        self.feedback = self.rows[0]["metrics"]
+        self.feedback.update(
+            p50_seconds=59.999,
+            p95_seconds=120,
+            sample_count=30,
+            expected_count=30,
+            p50_breach=False,
+            p95_breach=False,
+        )
+        self.report = dict(
+            schema_version=1,
+            repo=self.routes["repo"],
+            generated_at="2026-12-15T12:00:00Z",
+            complete=True,
+            findings=self.rows,
+        )
+        self.state = {}
+        self.sent = []
+        self.failed = set()
+
+    def evaluate(self, code=0, heartbeat=True, raw=None):
+        import json
+
+        def sink(route, event):
+            if route in self.failed:
+                return False
+            self.sent.append((route, event))
+            return True
+
+        return api["monitor"](
+            self.routes,
+            raw if raw is not None else json.dumps(self.report),
+            code,
+            self.now,
+            heartbeat,
+            self.state,
+            sink,
+        )
+
+    def test_boundaries_recovery_and_recurrence(self):
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(self.sent, [])
+        self.feedback.update(p50_seconds=60, p50_breach=True)
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(self.sent, [("synthetic:Delivery", ("ci.pr_feedback", "p50"))])
+        self.evaluate()
+        self.assertEqual(len(self.sent), 1)
+        self.feedback.update(p95_seconds=120.001, p95_breach=True)
+        self.evaluate()
+        self.assertEqual(self.sent[-1][1], ("ci.pr_feedback", "p95"))
+        self.feedback.update(p50_seconds=59.999, p50_breach=False)
+        self.report["complete"] = False
+        self.rows[1].update(complete=False, status="UNREAD")
+        self.assertEqual(self.evaluate(2), 2)
+        self.feedback.update(p50_seconds=60, p50_breach=True)
+        self.evaluate(2)
+        self.assertEqual([e[1][1] for e in self.sent].count("p50"), 1)
+        self.rows[1].update(complete=True, status="DECLARED")
+        self.report["complete"] = True
+        self.feedback.update(p50_seconds=59.999, p50_breach=False)
+        self.evaluate()
+        self.assertIn("ci.job_wait", self.state["declared"])
+        self.feedback.update(p50_seconds=60, p50_breach=True)
+        self.evaluate()
+        self.assertEqual([e[1][1] for e in self.sent].count("p50"), 2)
+
+    def test_report_faults_and_exit(self):
+        for raw in ("", "{", "[]", "{}{}", b"\xff"):
+            self.assertEqual(self.evaluate(raw=raw), 2)
+        self.assertEqual(self.evaluate(1), 2)
+        self.assertEqual(self.evaluate(heartbeat=False), 2)
+        self.assertTrue(any(r == "synthetic:alternate" for r, _ in self.sent))
+        self.report["generated_at"] = "2026-12-14T12:00:00Z"
+        self.assertEqual(self.evaluate(), 0)
+        for change in (
+            dict(schema_version=True),
+            dict(repo="other"),
+            dict(generated_at="2026-12-14T11:59:59Z"),
+            dict(findings=self.rows[:-1]),
+            dict(findings=self.rows[:-1] + self.rows[:1]),
+        ):
+            with patch.dict(self.report, change):
+                self.assertEqual(self.evaluate(), 2)
+        for change in (
+            dict(p50_breach=True),
+            dict(sample_count=29),
+            dict(p95_seconds=None),
+            dict(p50_seconds=True),
+        ):
+            with patch.dict(self.feedback, change):
+                self.assertEqual(self.evaluate(), 2)
+        self.rows.append(dict(self.rows[-1], id="other.check", status="FAIL"))
+        self.assertEqual(self.evaluate(1), 1)
+        self.assertEqual(self.sent[-1][1], ("other.check", "FAIL"))
+        self.assertEqual(self.evaluate(), 2)
+
+    def test_incomplete_keeps_known_breaches_and_failed_delivery(self):
+        self.feedback.update(
+            p50_seconds=None, p50_breach=None, p95_seconds=121, p95_breach=True
+        )
+        self.rows[0].update(complete=False, status="WARN")
+        self.report["complete"] = False
+        self.failed.add("synthetic:Delivery")
+        self.assertEqual(self.evaluate(2), 2)
+        self.assertIn(("ci.pr_feedback", "p95"), self.state["unsent"])
+        self.assertIn(("synthetic:alternate", ("monitor", "delivery")), self.sent)
+        self.failed.clear()
+        self.evaluate(2)
+        self.assertFalse(self.state["unsent"])
+        self.assertIn(("synthetic:Delivery", ("ci.pr_feedback", "p95")), self.sent)
+
+    def test_changed_warn_and_fault_delivery(self):
+        self.rows[2]["status"] = "WARN"
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(self.sent[-1][1], ("ci.job_setup", "WARN"))
+        self.rows[2]["status"] = "FAIL"
+        self.assertEqual(self.evaluate(1), 1)
+        self.assertEqual(self.sent[-1][1], ("ci.job_setup", "FAIL"))
+        self.failed.add("synthetic:alternate")
+        self.assertEqual(self.evaluate(1, heartbeat=False), 2)
+        self.assertIn(("monitor", "heartbeat"), self.state["unsent"])
+        self.failed.clear()
+        self.assertEqual(self.evaluate(1), 1)
+        self.assertFalse(self.state["unsent"])
+
+    def test_short_shards(self):
+        self.rows[5]["metrics"]["shard_seconds"] = [1, 3]
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(self.sent, [])
+        self.rows[5]["metrics"]["shard_seconds"] = [1, 3.001]
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(self.sent[-1][1], ("ci.shard_skew", "rebalance"))
+
+
+class Optimization(unittest.TestCase):
+    def test_split_and_rename_debt(self):
+        fixed = {"old": 10, "control": 2}
+        previous = {"renamed": 6, "split": 6, "control": 2}
+        current = {"renamed": 7, "split": 7, "control": 2}
+        policy = dict(
+            absolute_seconds=2,
+            relative_percent=20,
+            lineage={"old": ["renamed", "split"]},
+        )
+        compare = api["drift"]
+        legs = {"node": set(current)}
+
+        def check(wall):
+            return compare(policy, fixed, previous, [wall], legs, {"control"})
+
+        self.assertFalse(check(previous)["alerts"])
+        result = check(current)
+        for key in ("file:old", "suite:node", "critical_path"):
+            self.assertIn(key, result["alerts"])
+            self.assertEqual(result["costs"][key]["fixed"]["seconds"], 4)
+            self.assertEqual(result["costs"][key]["previous"]["seconds"], 2)
+        self.assertEqual(fixed, {"old": 10, "control": 2})
+        shared = check(dict(current, control=3))
+        self.assertEqual(shared["alerts"], ["shared_runner"])
+        policy["relative_percent"] = 40
+        self.assertFalse(check(current)["alerts"])
+        policy["lineage"] = {}
+        policy["relative_percent"] = 20
+        self.assertIn("critical_path", check(current)["alerts"])
+
+    def test_store_receipt_and_clean_fallback(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "store"
+            calls = []
+            alerts = []
+
+            def install(hit):
+                calls.append(hit)
+                if not hit:
+                    self.assertFalse(root.exists())
+                    root.mkdir()
+                    (root / "data").write_text("clean")
+                return "different" if hit and mismatch else "installed"
+
+            def restore(key, sample=False):
+                return api["install_store"](
+                    root, "key", key, install, alerts.append, sample
+                )
+
+            mismatch = False
+            self.assertEqual(restore(""), "miss")
+            self.assertEqual(restore("key"), "verified")
+            self.assertEqual(calls, [False, True])
+            self.assertFalse(alerts)
+            (root / "data").write_text("corrupt")
+            self.assertEqual(restore("key"), "discarded")
+            self.assertEqual(calls, [False, True, False])
+            self.assertEqual(restore("other"), "discarded")
+            self.assertEqual(len(alerts), 2)
+            self.assertEqual(restore("key", True), "sampled")
+            self.assertEqual(calls[-2:], [True, False])
+            self.assertEqual(len(alerts), 2)
+
+            mismatch = True
+            self.assertEqual(restore("key", True), "discarded")
+            self.assertEqual(alerts[-1], "sample_mismatch")
+            (root / ".receipt").write_text("{")
+            self.assertEqual(restore("key"), "discarded")
+            self.assertEqual(alerts[-1], "restore_mismatch")
+
+    def test_protected_reference_and_nested_timers(self):
+        policy = dict(
+            healthy_run="1",
+            previous_run="2",
+            absolute_seconds=1,
+            relative_percent=10,
+            minimum_history=2,
+        )
+        legs = {"package": {"parent"}, "contracts": {"child"}}
+        rows = [dict(run_id=str(i), files={"parent": 10, "child": 2}) for i in (1, 2)]
+        report = api["drift_report"]
+        walls = [{"parent": 14, "child": 5}]
+        result = report(policy, rows, walls, legs, {"parent", "child"})
+        self.assertEqual(result["costs"]["critical_path"]["fixed"]["seconds"], 4)
+        self.assertEqual(
+            result["costs"]["critical_path"]["rolling_fixed"]["seconds"], 2
+        )
+        self.assertEqual(
+            report(policy, rows[1:], walls, legs, set())["alerts"], ["reference_gap"]
+        )
