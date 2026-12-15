@@ -1,0 +1,426 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 WasalX
+"""Collect runner events in checks. Reconcile the raw records again in ci-gate."""
+
+import base64
+from collections import Counter
+import json
+import math
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import zlib
+
+COMPONENTS = Path("tests/zammad-sidebar-component")
+# This completed platform job fetched the add-on revision in its zammad-addon.json.
+PLATFORM = {
+    "id": 152279434140,
+    "head_branch": "main",
+    "head_sha": "2935db73d5cd7e5262c4cbc8bcc75afe950b1a3e",
+    "name": "zammad-compatibility / Zammad compatibility (native)",
+    "run_id": 49467476243,
+    "run_attempt": 1,
+}
+PIN = "e644fbcfb5f84613fd8d33a8cb2cb054e4aad95f"
+
+
+def platform_receipt(job):
+    if (
+        not isinstance(job, dict)
+        or not {**PLATFORM, "status": "completed", "conclusion": "success"}.items()
+        <= job.items()
+        or [
+            step["conclusion"]
+            for step in job["steps"]
+            if step["name"] == "Run the Zammad compatibility part"
+        ]
+        != ["success"]
+    ):
+        raise ValueError("Missing or unsuccessful platform native receipt")
+
+
+def reconcile(ids, results):
+    if (
+        not ids
+        or len(set(ids)) != len(ids)
+        or Counter(map(tuple, results)) != Counter((name, "passed") for name in ids)
+    ):
+        raise ValueError("Expected exactly one passing result per discovered test")
+
+
+def verify(record, context, plan):
+    if record["context"] != context or record["legs"].keys() != plan.keys():
+        raise ValueError("Wrong execution context or missing/unexpected leg")
+    for leg, files in plan.items():
+        report = record["legs"][leg]
+        if {name.split("::", 1)[0] for name in report["ids"]} != files:
+            raise ValueError(f"{leg}: discovered files differ from plan")
+        reconcile(report["ids"], report["results"])
+        print(f"{leg}: {len(report['ids'])} verified")
+
+
+def check_source(source):
+    if re.search(
+        r"\b(?:test|it|describe|suite)\s*\.\s*(?:only|skip|todo)\b|\bonly\s*:\s*true\b|\b(?:fit|fdescribe)\s*\(",
+        source,
+    ):
+        raise ValueError("Focused or disabled test")
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], timeout=30).decode()
+
+
+def plan(selection, fast=False):
+    components = set(git("ls-files", f"{COMPONENTS}/*.test.ts").splitlines())
+    if fast:
+        return {"components": components}
+    selector = runpy.run_path(str(Path(__file__).with_name("ci-selection.py")))
+    ruby = selector["STANDALONE_CONTRACTS"]
+    external = selector["PLATFORM_NATIVE_TESTS"]
+    package = "tests/zammad-package.test.ts"
+    node = (
+        set(git("ls-files", "tests/*.test.ts", "tests/*.test.mjs").splitlines())
+        - components
+    )
+    legs = {"node": node - {package}}
+    if "package" in selection:
+        legs["package"] = {package}
+        legs["contracts"] = (
+            set(git("ls-files", "tests/*.rb").splitlines()) - ruby - external
+        )
+    if "ruby" in selection:
+        legs["ruby"] = ruby
+    if "components" in selection:
+        legs["components"] = components
+    return legs
+
+
+# Node exposes registration before execution, including dynamically generated subtests.
+NODE = """
+import { relative } from 'node:path'
+export default async function* report(events) {
+  for await (const { type, data } of events) {
+    if (!data.entryFile || !['test:enqueue', 'test:pass', 'test:fail'].includes(type)) continue
+    const id = relative(process.cwd(), data.entryFile) + '::' + data.name
+    if (type === 'test:fail') console.error(data.details.error)
+    const status = type === 'test:enqueue' ? 'registered'
+      : type === 'test:pass' && !data.skip && !data.todo ? 'passed' : 'incomplete'
+    yield JSON.stringify([id, status]) + '\\n'
+  }
+}
+"""
+
+# Observe nested package subprocesses too. Minitest starts reporters before
+# applying its name filter. The TLS script has a single process-level contract.
+RUBY = """
+if File.basename($0).end_with?('.rb') && File.dirname(File.expand_path($0)) == File.expand_path('tests')
+  require 'json'
+  require 'minitest'
+  class EvidenceReporter < Minitest::AbstractReporter
+    def emit(name, status)
+      id = "tests/#{File.basename($0)}::#{name}"
+      File.open(ENV.fetch('RUBY_EVENTS'), 'a') { |f| f.puts JSON.generate([id, status]) }
+    end
+    def start
+      Minitest::Runnable.runnables.each do |suite|
+        suite.runnable_methods.each { |name| emit("#{suite.name}##{name}", 'registered') }
+      end
+    end
+    def record(result)
+      emit("#{result.class_name}##{result.name}", result.passed? && !result.skipped? ? 'passed' : 'incomplete')
+    end
+  end
+  Minitest.extensions << 'evidence'
+  def Minitest.plugin_evidence_init(options)
+    reporter << EvidenceReporter.new
+  end
+end
+"""
+
+
+def events(path):
+    ids, results = [], []
+    for line in path.read_text().splitlines():
+        name, status = json.loads(line)
+        if status == "registered":
+            ids.append(name)
+        else:
+            results.append([name, status])
+    return {"ids": ids, "results": results}
+
+
+def run(*args, **kwargs):
+    timings = json.loads(Path(".github/ci-timings.json").read_bytes())
+    job = (
+        "build-and-test"
+        if os.environ.get("GITHUB_JOB") == "build-and-test"
+        else "checks"
+    )
+    p95 = timings["jobs"][job]["p95_minutes"]
+    subprocess.run(args, check=True, timeout=math.ceil(p95 * 60 * 1.5), **kwargs)
+
+
+def components(directory):
+    runner = [
+        "pnpm",
+        "--filter",
+        "@wasalx/zammad-frontend-test",
+        "--fail-if-no-match",
+        "exec",
+        "vitest",
+    ]
+    options = [
+        "--config",
+        "vitest.config.ts",
+        "--maxWorkers=4",
+        "--no-file-parallelism",
+    ]
+    listing, output = directory / "list.json", directory / "results.json"
+    run(*runner, "list", "--no-static-parse", *options, f"--json={listing}")
+    ids = [
+        f"{Path(row['file']).relative_to(Path.cwd())}::{row['name']}"
+        for row in json.loads(listing.read_bytes())
+    ]
+    run(*runner, "run", *options, "--reporter=json", f"--outputFile={output}")
+    report = json.loads(output.read_bytes())
+    if report["success"] is not True:
+        raise ValueError("Vitest failed")
+    results = []
+    for suite in report["testResults"]:
+        if suite["status"] != "passed":
+            raise ValueError("Unsuccessful Vitest file")
+        for test in suite["assertionResults"]:
+            name = " > ".join([*test["ancestorTitles"], test["title"]])
+            results.append(
+                [
+                    f"{Path(suite['name']).relative_to(Path.cwd())}::{name}",
+                    test["status"],
+                ]
+            )
+    return {"ids": ids, "results": results}
+
+
+def collect(legs, directory):
+    if re.search(
+        r"--test-(?:only|name-pattern|skip-pattern|shard)\b",
+        os.environ.get("NODE_OPTIONS", ""),
+    ):
+        raise ValueError("Runner filtering is forbidden")
+    reports = {}
+    reporter = directory / "node.mjs"
+    reporter.write_text(NODE)
+    plugin = directory / "evidence.rb"
+    plugin.write_text(RUBY)
+    for leg, files in legs.items():
+        for file in files:
+            if not file.endswith(".rb"):
+                check_source(Path(file).read_text())
+        if leg == "components":
+            reports[leg] = components(directory)
+        elif leg == "ruby":
+            path = directory / "ruby.jsonl"
+            env = dict(os.environ, RUBYOPT=f"-r{plugin}", RUBY_EVENTS=str(path))
+            for file in sorted(files):
+                if file.endswith("redis-tls.test.rb"):
+                    with path.open("a") as stream:
+                        print(
+                            json.dumps([file + "::script", "registered"]), file=stream
+                        )
+                run("ruby", file, env=env)
+                if file.endswith("redis-tls.test.rb"):
+                    with path.open("a") as stream:
+                        print(json.dumps([file + "::script", "passed"]), file=stream)
+            reports[leg] = events(path)
+        elif leg in ("node", "package"):
+            output = directory / "node.jsonl"
+            env = os.environ.copy()
+            if leg == "package":
+                path = directory / "contracts.jsonl"
+                env.update(RUBYOPT=f"-r{plugin}", RUBY_EVENTS=str(path))
+            run(
+                "node",
+                "--test",
+                f"--test-reporter={reporter}",
+                f"--test-reporter-destination={output}",
+                *sorted(files),
+                env=env,
+            )
+            reports[leg] = events(output)
+            if leg == "package":
+                reports["contracts"] = events(path)
+    return reports
+
+
+# Public patterns from the platform's scripts/public-privacy.py. Never log input.
+OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[0-9]{1,2})"
+RULES = {
+    "github-token": r"\b(?:gh[pousr]_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{82})\b",
+    "aws-key-id": r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
+    "slack-token": r"\bxox[baprs]-[0-9]{8,}-[a-zA-Z0-9-]{12,}\b",
+    "jwt": r"\beyJ[a-zA-Z0-9_-]{5,}\.eyJ[a-zA-Z0-9_-]{5,}\.[a-zA-Z0-9_-]{16,}\b",
+    "private-key": r"-----BEGIN (?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED) )?PRIVATE KEY-----",
+    "private-ipv4": rf"(?<![0-9.])(?:10\.{OCTET}|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168)\.{OCTET}\.{OCTET}(?![0-9]|\.[0-9])",
+    "private-path": r"""(?i)(?<![\w])(?:[a-z]:[\\/]+[^\s"'<>|/\\]+|/(?:home|users)/[\w.-]+/)""",
+}
+RULES = {name: re.compile(pattern) for name, pattern in RULES.items()}
+PRIVATE_HOST = re.compile(
+    r"(?i)(?:\b[a-z][a-z0-9+.-]*://|@)"
+    r"((?:[a-z0-9-]+\.)+(?:internal|lan|local|home\.arpa))"
+    r"""\.?(?::[0-9]+)?(?=$|[/?#\s"'\x60),;}\]<>])"""
+)
+
+
+def privacy(text):
+    for rule, pattern in RULES.items():
+        if pattern.search(text):
+            raise ValueError(f"Public privacy check failed: {rule}")
+    if PRIVATE_HOST.search(text):
+        raise ValueError("Public privacy check failed: private host")
+
+
+def screen(event, payload):
+    if event == "pull_request":
+        pr = payload["pull_request"]
+        for text in (pr["title"], pr["body"] or "", pr["head"]["ref"]):
+            privacy(text)
+        base = pr["base"]["sha"]
+    elif event == "push":
+        base = payload["before"]
+    else:
+        return
+    if not re.fullmatch("[0-9a-f]{40}", base):
+        raise ValueError("Missing privacy baseline")
+    privacy(git("log", "--format=%an <%ae>%n%cn <%ce>%n%B", base + "..HEAD"))
+    changes = git(
+        "log",
+        "--format=",
+        "--diff-merges=first-parent",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--no-color",
+        "--text",
+        "-p",
+        "-U0",
+        base + "..HEAD",
+    )
+    privacy("\n".join(line for line in changes.split("\n") if not line.startswith("-")))
+
+
+def api(endpoint):
+    return json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=20))
+
+
+def checks_attempt(jobs, run_id, head_sha, current):
+    # Failed-only reruns copy successful jobs under new IDs and attempts, but
+    # retain execution timestamps. The copy can appear after ci-gate starts.
+    checks = {}
+    for job in jobs:
+        if job["name"] != "checks":
+            continue
+        attempt = job["run_attempt"]
+        if (
+            type(attempt) is not int
+            or not 1 <= attempt <= current
+            or attempt in checks
+            or job["run_id"] != run_id
+            or job["head_sha"] != head_sha
+        ):
+            raise ValueError("Ambiguous or mismatched checks job")
+        checks[attempt] = job
+
+    latest = max(checks, default=0)
+    if not latest or latest < current - 1 or len(checks) != latest:
+        raise ValueError("Incomplete checks history")
+    producer = latest
+    while True:
+        job = checks[producer]
+        if job["status"] != "completed" or job["conclusion"] != "success":
+            raise ValueError("Unsuccessful checks job")
+        times = (job["started_at"], job["completed_at"])
+        if not all(times):
+            raise ValueError("Missing checks execution times")
+        if producer == 1:
+            break
+        previous = checks[producer - 1]
+        if times != (previous["started_at"], previous["completed_at"]):
+            break
+        producer -= 1
+    return str(producer)
+
+
+def main(mode):
+    event = os.environ["GITHUB_EVENT_NAME"]
+    payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+    selector = runpy.run_path(str(Path(__file__).with_name("ci-selection.py")))
+    selection, _ = selector["select"](event, os.environ["GITHUB_EVENT_PATH"])
+    legs = plan(selection, mode == "fast")
+    context = [
+        os.environ[key]
+        for key in (
+            "GITHUB_REPOSITORY",
+            "GITHUB_SHA",
+            "GITHUB_WORKFLOW_REF",
+            "GITHUB_RUN_ID",
+            "GITHUB_RUN_ATTEMPT",
+        )
+    ]
+    if mode == "gate" and context[-1] != "1":
+        endpoint = (
+            f"repos/{context[0]}/actions/runs/{context[3]}/jobs?filter=all&per_page=100"
+        )
+        jobs = api(endpoint)
+        rows = jobs["jobs"]
+        for page in range(2, math.ceil(jobs["total_count"] / 100) + 1):
+            rows.extend(api(f"{endpoint}&page={page}")["jobs"])
+        if len(rows) != jobs["total_count"]:
+            raise ValueError("Incomplete workflow job list")
+        head = (
+            payload["pull_request"]["head"]["sha"]
+            if event == "pull_request"
+            else context[1]
+        )
+        context[-1] = checks_attempt(rows, int(context[3]), head, int(context[-1]))
+    context.append(git("rev-parse", "HEAD^{tree}").strip())
+    if git("rev-parse", "HEAD").strip() != context[1]:
+        raise ValueError("Wrong tested revision")
+    if event == "pull_request":
+        context.extend(
+            payload["pull_request"][side]["sha"] for side in ("base", "head")
+        )
+    if mode in ("run", "fast"):
+        with TemporaryDirectory() as temp:
+            record = {"context": context, "legs": collect(legs, Path(temp))}
+        verify(record, context, legs)
+        if mode == "run":
+            encoded = base64.b64encode(
+                zlib.compress(json.dumps(record).encode())
+            ).decode()
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                print("reports=" + encoded, file=out)
+        return
+    if mode not in ("gate", "shadow"):
+        raise ValueError("Unknown evidence mode")
+    screen(event, payload)
+    raw = base64.b64decode(os.environ["REPORTS"], validate=True)
+    decoded = zlib.decompressobj()
+    data = decoded.decompress(raw, 500000)
+    if not decoded.eof or decoded.unused_data:
+        raise ValueError("Invalid or oversized evidence")
+    verify(json.loads(data), context, legs)
+    if mode == "gate":
+        platform_receipt(
+            api(f"repos/WasalX/wasalx-platform/actions/jobs/{PLATFORM['id']}")
+        )
+        external = selector["PLATFORM_NATIVE_TESTS"]
+        if git("diff", "--name-only", PIN, "HEAD", "--", *sorted(external)):
+            raise ValueError("Native contracts differ from the platform receipt")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

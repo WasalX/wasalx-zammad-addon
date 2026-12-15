@@ -243,23 +243,43 @@ test('Tier 1 selects suites after checkout and retains full qualification', () =
   const whenSelected = (suite: string) =>
     'steps.suites.outputs.' + suite + " != 'false'"
 
-  assert.equal(run('pnpm run test:package')?.if, whenSelected('package'))
+  const bootstrap = steps.find(
+    (step) => step.name === 'Load protected evidence rules',
+  )
+  assert.ok(
+    bootstrap?.run?.includes(
+      '[[ "$(git rev-parse "$GITHUB_SHA^1")" == "$BASE" ]]\n  BASE=$GITHUB_SHA',
+    ),
+  )
+  const evidence = steps.find((step) => step.id === 'evidence')
+  assert.equal(evidence?.run, 'python3 -I -B "$RUNNER_TEMP/ci-evidence.py" run')
+  assert.equal(evidence.if, undefined)
+  assert.equal(checks.outputs?.reports, '${{ steps.evidence.outputs.reports }}')
+  assert.equal(
+    run('ci-evidence.py shadow')?.env?.REPORTS,
+    '${{ steps.evidence.outputs.reports }}',
+  )
+  const gate = readWorkflows()['ci.yml'].jobs['ci-gate'].steps?.find((step) =>
+    step.run?.endsWith('ci-evidence.py" gate'),
+  )
+  assert.equal(gate?.env?.REPORTS, '${{ needs.checks.outputs.reports }}')
+  assert.equal(gate?.if, undefined)
+  assert.ok(
+    read('.github/actions/ci-evidence.py').includes('"--fail-if-no-match"'),
+  )
   assert.equal(
     steps.find((step) => step.name === 'Fetch platform test contracts')?.if,
     whenSelected('package'),
   )
   assert.equal(
-    run('ruby tests/portal-delegation-test.rb')?.if,
-    whenSelected('ruby'),
-  )
-  assert.equal(run('pnpm run test:components')?.if, whenSelected('components'))
-  assert.equal(
-    run('node --test tests/ci-test-ownership.test.ts')?.if,
-    "steps.suites.outputs.package == 'false'",
+    steps.find(
+      (step) => step.name === 'Supply the pinned native transport sources',
+    )?.if,
+    whenSelected('package'),
   )
   for (const command of [
     'pnpm run zammad:package',
-    'pnpm --filter @wasalx/zammad-frontend-test run typecheck',
+    'pnpm --filter @wasalx/zammad-frontend-test --fail-if-no-match run typecheck',
   ]) {
     const step = run(command)
     assert(step, command)
@@ -308,8 +328,8 @@ test('Tier 2 builds, typechecks and tests sidebar integration on every main push
     guard.steps?.flatMap((step) => (step.run ? [step.run] : [])),
     [
       'pnpm run zammad:package',
-      'pnpm --filter @wasalx/zammad-frontend-test run typecheck',
-      'pnpm run test:components --maxWorkers=4 --no-file-parallelism',
+      'pnpm --filter @wasalx/zammad-frontend-test --fail-if-no-match run typecheck',
+      'python3 -I -B .github/actions/ci-evidence.py fast',
     ],
   )
 })
@@ -770,56 +790,46 @@ test('code-scanning rejects malformed JSON, incomplete pages and invalid alert m
 })
 
 function ciOwnedTests() {
-  // Count the full checks plan once. The package-off fallback is mutually
-  // exclusive with the ownership test inside test:package.
-  const workflowRuns = (readWorkflows()['ci.yml'].jobs.checks.steps ?? [])
-    .filter((step) => step.if !== "steps.suites.outputs.package == 'false'")
-    .flatMap(({ run }) => (run ? [run] : []))
-  const ciCommands = workflowRuns.flatMap((run) =>
-    run.split(/\r?\n/u).map((line) => line.trim()),
-  )
-  const { scripts } = JSON.parse(read('package.json'))
-  const commands = [
-    ...ciCommands,
-    ...ciCommands.flatMap((command) => {
-      const script = /^pnpm (?:run )?([\w:-]+)(?:\s|$)/u.exec(command)?.[1]
-      return script && Object.hasOwn(scripts, script)
-        ? [scripts[script] as string]
-        : []
-    }),
-  ]
-
+  const steps = readWorkflows()['ci.yml'].jobs.checks.steps ?? []
   const owned: string[] = []
-  for (const command of commands) {
-    const [runner, ...args] = command.split(/\s+/u)
-    if (runner === 'ruby' && args[0]) owned.push(args[0])
-    const testFlag = args.indexOf('--test')
-    if (runner === 'node' && testFlag !== -1) {
-      for (const file of args.slice(testFlag + 1)) owned.push(file)
-    }
-    if (command === 'python3 -I -B -m unittest discover -s tests -v') {
-      for (const file of tracked(repository, 'tests/test*.py')) {
-        if (/^tests\/test[\p{L}\p{N}_]*\.py$/u.test(file)) owned.push(file)
-      }
-    }
-  }
-
-  const packageTest = 'tests/zammad-package.test.ts'
-  if (owned.includes(packageTest)) {
-    for (const file of packageRubyTests(read(packageTest))) owned.push(file)
-  }
-
-  const componentDir = 'tests/zammad-sidebar-component'
-  const component = JSON.parse(read(componentDir + '/package.json'))
   if (
-    commands.includes('pnpm --filter ' + component.name + ' test') &&
-    component.scripts.test === 'vitest run --config vitest.config.ts'
+    steps.some(
+      ({ run }) => run === 'python3 -I -B -m unittest discover -s tests -v',
+    )
   ) {
+    for (const file of tracked(repository, 'tests/test*.py')) {
+      if (/^tests\/test[\p{L}\p{N}_]*\.py$/u.test(file)) owned.push(file)
+    }
+  }
+  if (
+    steps.some(
+      ({ run }) => run === 'python3 -I -B "$RUNNER_TEMP/ci-evidence.py" run',
+    )
+  ) {
+    const plan: Record<string, string[]> = JSON.parse(
+      execFileSync(
+        'python3',
+        [
+          '-I',
+          '-B',
+          '-c',
+          'import json,runpy; api=runpy.run_path(".github/actions/ci-evidence.py"); print(json.dumps(api["plan"]({"package","ruby","components"}), default=sorted))',
+        ],
+        { cwd: repository, encoding: 'utf8' },
+      ),
+    )
+    owned.push(...plan.node, ...plan.package, ...plan.ruby)
+    const contracts = packageRubyTests(read('tests/zammad-package.test.ts'))
+    assert.deepEqual(contracts.sort(), plan.contracts)
+    owned.push(...contracts)
+    const componentDir = 'tests/zammad-sidebar-component'
     const include =
       /^\s*include: \[([^\]]+)\]/mu.exec(
         read(componentDir + '/vitest.config.ts'),
       )?.[1] ?? ''
-    for (const file of quoted(include)) owned.push(componentDir + '/' + file)
+    const files = quoted(include).map((file) => componentDir + '/' + file)
+    assert.deepEqual(files.sort(), plan.components)
+    owned.push(...files)
   }
   return owned
 }

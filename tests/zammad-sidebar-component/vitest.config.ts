@@ -141,6 +141,9 @@ export default defineConfig({
     ],
   },
   test: {
+    allowOnly: false,
+    passWithNoTests: false,
+    retry: 0,
     environment: 'jsdom',
     globals: true,
     pool: 'vmThreads',

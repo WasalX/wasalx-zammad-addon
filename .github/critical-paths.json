@@ -40,6 +40,7 @@
     ],
     "repo-settings-branch-protection-and-release-gates": [
       ".github/actions/**",
+      ".github/actions/ci-evidence.py",
       ".github/ci-*.json",
       ".github/ci/**",
       ".github/critical-paths.json",
@@ -51,6 +52,9 @@
       ".github/workflows/**",
       ".oxlintrc.json",
       ".pre-commit-config.yaml",
+      ".prettierrc.json",
+      ".stylelintrc.json",
+      "pnpm-workspace.yaml",
       ".rubocop.yml",
       ".ruff.toml",
       "pyproject.toml",

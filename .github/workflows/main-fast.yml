@@ -23,6 +23,6 @@ jobs:
       - name: Build the add-on package
         run: pnpm run zammad:package
       - name: Typecheck the sidebar
-        run: pnpm --filter @wasalx/zammad-frontend-test run typecheck
+        run: pnpm --filter @wasalx/zammad-frontend-test --fail-if-no-match run typecheck
       - name: Test sidebar integration
-        run: pnpm run test:components --maxWorkers=4 --no-file-parallelism
+        run: python3 -I -B .github/actions/ci-evidence.py fast

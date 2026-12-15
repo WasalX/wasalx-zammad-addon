@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
+      reports: ${{ steps.evidence.outputs.reports }}
       base-plan: ${{ steps.suites.outputs.package }},${{ steps.suites.outputs.ruby }},${{ steps.suites.outputs.components }}
       shadow-plan: ${{ steps.shadow.outputs.package }},${{ steps.shadow.outputs.ruby }},${{ steps.shadow.outputs.components }}
     steps:
@@ -38,8 +39,23 @@ jobs:
       - &checkout-source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && '2' || '0' }}
+          fetch-depth: 0
           persist-credentials: false
+      - &prepare-evidence
+        name: Load protected evidence rules
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          git show "$BASE:.github/actions/ci-selection.py" > "$RUNNER_TEMP/ci-selection.py"
+          git show "$BASE:scripts/pr-format-check.py" > "$RUNNER_TEMP/pr-format-check.py"
+          # First installation only. Subsequent bases must contain the adapter.
+          if [[ "$BASE" == b19f05ac208759ce6fa29e03b8bf2303ef85a3f7 ]]; then
+            [[ "$GITHUB_EVENT_NAME" == pull_request ]]
+            [[ "$(git rev-parse "$GITHUB_SHA^1")" == "$BASE" ]]
+            BASE=$GITHUB_SHA
+          fi
+          git show "$BASE:.github/actions/ci-evidence.py" > "$RUNNER_TEMP/ci-evidence.py"
       - name: Select affected test suites
         if: github.event_name == 'pull_request'
         id: suites
@@ -56,8 +72,6 @@ jobs:
       - name: Check pull request title and body
         if: github.event_name == 'pull_request'
         run: python3 -I -B scripts/pr-format-check.py --event "$GITHUB_EVENT_PATH"
-      - name: Test pull request format rules
-        run: python3 -I -B -m unittest discover -s tests -v
       - name: Restore actionlint cache
         id: actionlint-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -129,6 +143,8 @@ jobs:
         name: Set up pnpm dependencies
         id: pnpm-cache
         uses: ./.github/actions/ci-pnpm
+      - name: Test CI evidence, selection and pull request format
+        run: python3 -I -B -m unittest discover -s tests -v
       - name: Check source copyright headers
         run: node scripts/check-copyright-headers.mjs
       - &install-ruby
@@ -149,8 +165,6 @@ jobs:
           fi
           version=$(ruby -e 'print RUBY_VERSION')
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-      - name: Test the PR opener and critical review rules
-        run: node --test tests/ci-pr-opener.test.ts tests/ci-critical-review.test.ts tests/pr-size.test.mjs
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
         with:
@@ -267,20 +281,25 @@ jobs:
         with:
           path: ~/.cache/wasalx-tools/platform-contracts
           key: ${{ steps.platform-contracts-cache.outputs.cache-primary-key }}
-      - if: steps.suites.outputs.package != 'false'
-        run: pnpm run test:package
-      - name: Check test ownership when the package suite is unaffected
-        if: steps.suites.outputs.package == 'false'
-        run: node --test tests/ci-test-ownership.test.ts
-      - name: Run standalone Ruby contracts
-        if: steps.suites.outputs.ruby != 'false'
+      - name: Supply the pinned native transport sources
+        if: steps.suites.outputs.package != 'false'
         run: |
-          ruby tests/portal-delegation-test.rb
-          ruby tests/portal-mail-delivery-contract.rb
-          ruby tests/zammad-redis-tls.test.rb
-      - if: steps.suites.outputs.components != 'false'
-        run: pnpm run test:components --maxWorkers=4 --no-file-parallelism
-      - run: pnpm --filter @wasalx/zammad-frontend-test run typecheck
+          revision=$(jq -er .revision zammad-upstream.json)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          for file in lib/sessions/event/base.rb lib/websocket_server.rb; do
+            mkdir -p "$RUNNER_TEMP/native/$(dirname "$file")"
+            curl --max-time 15 -fsS "https://raw.githubusercontent.com/zammad/zammad/$revision/$file" -o "$RUNNER_TEMP/native/$file"
+          done
+      - name: Run selected suites and collect native evidence
+        id: evidence
+        env:
+          WASALX_TEST_NATIVE_ROOT: ${{ runner.temp }}/native
+        run: python3 -I -B "$RUNNER_TEMP/ci-evidence.py" run
+      - name: Shadow candidate evidence and privacy rules
+        env:
+          REPORTS: ${{ steps.evidence.outputs.reports }}
+        run: python3 -I -B .github/actions/ci-evidence.py shadow
+      - run: pnpm --filter @wasalx/zammad-frontend-test --fail-if-no-match run typecheck
 
       - name: Report pull request size
         if: github.event_name == 'pull_request'
@@ -340,6 +359,7 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 3
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     steps:
@@ -376,6 +396,16 @@ jobs:
             echo '::error::Missing, invalid or divergent package, Ruby and component selections.'
             exit 1
           fi
+      - *checkout-source
+      - *prepare-evidence
+      - name: Require protected PR format
+        if: github.event_name == 'pull_request'
+        run: python3 -I -B "$RUNNER_TEMP/pr-format-check.py" --event "$GITHUB_EVENT_PATH"
+      - name: Verify native evidence, platform receipt and public privacy
+        env:
+          REPORTS: ${{ needs.checks.outputs.reports }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B "$RUNNER_TEMP/ci-evidence.py" gate
       - name: Require the critical-path review verdict
         if: github.event_name == 'pull_request'
         shell: bash

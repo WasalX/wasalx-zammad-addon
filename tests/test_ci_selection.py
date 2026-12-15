@@ -198,7 +198,10 @@ class TestTierOneSelection(unittest.TestCase):
         selected, _ = self.select(self.merge())
         self.assertEqual(selected, {"ruby"})
         ci_text = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        self.assertIn(f"ruby {RUBY}", ci_text)
+        self.assertIn('ci-evidence.py" run', ci_text)
+        self.assertEqual(
+            load_plan(selected)["ruby"], load_selector().STANDALONE_CONTRACTS
+        )
 
     def test_workflow_change_forces_all_suites(self):
         self.write(WORKFLOW, "changed\n")
@@ -245,6 +248,14 @@ class TestTierOneSelection(unittest.TestCase):
         self.assertEqual(self.select({**pr, "head": {"sha": self.base}})[0], SUITES)
 
 
+def load_plan(selection):
+    import runpy
+
+    return runpy.run_path(str(REPO_ROOT / ".github/actions/ci-evidence.py"))["plan"](
+        selection
+    )
+
+
 class TestSelectorInvariants(unittest.TestCase):
     def test_suite_coverage_and_zero_orphan_test_files(self):
         selector = load_selector()
@@ -252,7 +263,9 @@ class TestSelectorInvariants(unittest.TestCase):
 
         # 100% suite coverage: every selectable suite is wired in ci.yml.
         for suite in selector.SUITES:
-            self.assertIn(f"steps.suites.outputs.{suite} != 'false'", ci_text)
+            self.assertIn('ci-evidence.py" run', ci_text)
+            self.assertIn(suite, load_plan({suite}))
+            self.assertNotIn(suite, load_plan(set()))
         reachable = (
             selector.affected(FRONTEND)
             | selector.affected(BACKEND)
