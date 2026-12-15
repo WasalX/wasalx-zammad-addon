@@ -693,9 +693,6 @@ def python_tests():
     if not wall:
         raise ValueError("No Python test files")
     print("Python file seconds", json.dumps(wall))
-    if "GITHUB_OUTPUT" in os.environ:
-        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-            print("wall=" + json.dumps(wall), file=out)
 
 
 def decode(encoded):
@@ -747,6 +744,28 @@ def amount(value):
     return Decimal(str(value))
 
 
+def comparable_history(policy, profile, run, today):
+    rows = []
+    seen = {run}
+    for row in policy["history"]:
+        day = date.fromisoformat(row["date"])
+        if (
+            row["source"] not in ("main", "paired_base")
+            or row["success"] is not True
+            or row["cached"] is not False
+            or type(row["attempt"]) is not int
+            or row["attempt"] != 1
+            or not re.fullmatch("[1-9][0-9]*", row["run_id"])
+            or row["run_id"] in seen
+            or day > today
+        ):
+            raise ValueError("Untrusted comparison")
+        seen.add(row["run_id"])
+        if policy["profile"] == row["profile"] == profile and (today - day).days <= 35:
+            rows.append(row)
+    return rows
+
+
 def cost_decision(
     policy, profile, path, values, run, today, attributed, primary, functional=True
 ):
@@ -755,35 +774,14 @@ def cost_decision(
     if (
         len(values) not in (1, 2)
         or (primary and len(values) != 1)
-        or policy["profile"] != profile
         or policy["minimum_history"] < 2
     ):
         raise ValueError("Invalid observation or cohort")
-    history = []
-    seen = {run}
-    previous = date.min
-    for row in policy["history"]:
-        day = date.fromisoformat(row["date"])
-        if (
-            row["source"] != "main"
-            or row["profile"] != profile
-            or row["success"] is not True
-            or row["cached"] is not False
-            or type(row["attempt"]) is not int
-            or row["attempt"] != 1
-            or not re.fullmatch("[1-9][0-9]*", row["run_id"])
-            or row["run_id"] in seen
-            or day < previous
-            or not 0 <= (today - day).days <= 35
-        ):
-            raise ValueError("Untrusted or stale comparison")
-        previous = day
-        seen.add(row["run_id"])
-        if path in row["files"]:
-            history.append(amount(row["files"][path]))
+    rows = comparable_history(policy, profile, run, today)
+    history = [amount(row["files"][path]) for row in rows if path in row["files"]]
     base = median(history) if len(history) >= policy["minimum_history"] else None
     if policy["absolute_seconds"] is None and policy["relative_percent"] is None:
-        if len(policy["history"]) >= policy["minimum_history"]:
+        if len(rows) >= policy["minimum_history"]:
             raise ValueError("Missing reviewed margins")
         absolute = relative = None
     else:
@@ -818,11 +816,12 @@ def cost_decision(
             or gap["open"] is not True
         ):
             raise ValueError("Invalid protected gap")
-        gaps[code] = gap
-        if today > date.fromisoformat(gap["due"]):
+        gaps[code] = date.fromisoformat(gap["due"])
+    for code in warnings:
+        if code not in gaps:
+            failures.append("missing_" + code)
+        elif today > gaps[code]:
             failures.append("expired_" + code)
-    if not gaps.keys() >= set(warnings):
-        raise ValueError("Missing protected gap")
     return dict(
         file=path,
         seconds=list(values),
@@ -843,7 +842,9 @@ def cost_decision(
 BUDGETS = ".github/ci-evidence/budgets.json"
 
 
-def cost_report(records, context, legs, workload, primary, shadow=False):
+def cost_report(
+    records, context, legs, workload, primary, shadow=False, collect_only=False
+):
     if context[4] != "1":
         raise ValueError("Cost evidence requires first-attempt producers")
     revision = "HEAD" if shadow or len(context) == 6 else context[6]
@@ -893,11 +894,10 @@ def cost_report(records, context, legs, workload, primary, shadow=False):
         walls.append(wall)
     # Use unchanged files as controls. Require a reference on both observations
     # and refuse attribution when the median control also crosses the noise band.
+    rows = comparable_history(cohort, profile, context[3], today)
     controls = []
     for path in walls[0].keys() - changed:
-        samples = [
-            amount(r["files"][path]) for r in cohort["history"] if path in r["files"]
-        ]
+        samples = [amount(r["files"][path]) for r in rows if path in r["files"]]
         if len(samples) >= cohort["minimum_history"] and median(samples):
             controls.append((path, median(samples)))
     attributable = bool(controls) and all(
@@ -931,17 +931,20 @@ def cost_report(records, context, legs, workload, primary, shadow=False):
                 profile=profile,
                 metrics=metrics,
                 gaps=cohort["gaps"],
-                history_runs=[(r["run_id"], r["date"]) for r in cohort["history"]],
+                history_runs=[(r["run_id"], r["date"]) for r in rows],
                 status={
                     1: "FAIL",
                     3: "CONFIRMATION_NEEDED",
-                    0: "WARN" if cohort["gaps"] else "PASS",
+                    0: "WARN" if any(m["warnings"] for m in metrics) else "PASS",
                 }[code],
             ),
             default=float,
             sort_keys=True,
         )
     )
+    # Functional checks schedule confirmation. The gate enforces file failures.
+    if collect_only:
+        return 3 if trigger else 0
     return code
 
 
@@ -1038,7 +1041,9 @@ def main(mode):
             record["producer"] in ("checks", "build-and-test")
             and os.environ.get("COST_PRIMARY") == "true"
         ):
-            code = cost_report([record], context, legs, workload, True)
+            code = cost_report(
+                [record], context, legs, workload, True, collect_only=mode == "run"
+            )
             if code == 1:
                 return 1
             with open(os.environ["GITHUB_OUTPUT"], "a") as out:
