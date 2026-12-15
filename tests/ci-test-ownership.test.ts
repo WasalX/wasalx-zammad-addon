@@ -243,6 +243,14 @@ test('Tier 1 selects suites after checkout and retains full qualification', () =
   const whenSelected = (suite: string) =>
     'steps.suites.outputs.' + suite + " != 'false'"
 
+  const bootstrap = steps.find(
+    (step) => step.name === 'Load protected evidence rules',
+  )
+  assert.ok(
+    bootstrap?.run?.includes(
+      '[[ "$(git rev-parse "$GITHUB_SHA^1")" == "$BASE" ]]\n  BASE=$GITHUB_SHA',
+    ),
+  )
   const evidence = steps.find((step) => step.id === 'evidence')
   assert.equal(evidence?.run, 'python3 -I -B "$RUNNER_TEMP/ci-evidence.py" run')
   assert.equal(evidence.if, undefined)

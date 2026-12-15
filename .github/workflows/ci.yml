@@ -51,6 +51,8 @@ jobs:
           git show "$BASE:scripts/pr-format-check.py" > "$RUNNER_TEMP/pr-format-check.py"
           # First installation only. Subsequent bases must contain the adapter.
           if [[ "$BASE" == b19f05ac208759ce6fa29e03b8bf2303ef85a3f7 ]]; then
+            [[ "$GITHUB_EVENT_NAME" == pull_request ]]
+            [[ "$(git rev-parse "$GITHUB_SHA^1")" == "$BASE" ]]
             BASE=$GITHUB_SHA
           fi
           git show "$BASE:.github/actions/ci-evidence.py" > "$RUNNER_TEMP/ci-evidence.py"

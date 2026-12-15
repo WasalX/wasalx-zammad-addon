@@ -428,7 +428,8 @@ const expectedManifestContracts: Record<string, Record<string, unknown>> = {
       'zammad:package': 'node scripts/build-zammad-package.mjs',
       'test:package':
         'node --experimental-strip-types --test tests/zammad-package.test.ts tests/ci-test-ownership.test.ts',
-      'test:components': 'pnpm --filter @wasalx/zammad-frontend-test test',
+      'test:components':
+        'pnpm --filter @wasalx/zammad-frontend-test --fail-if-no-match test',
       'check:changed': 'python3 -I -B scripts/check-changed.py',
     },
   },

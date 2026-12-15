@@ -117,9 +117,69 @@ class Evidence(unittest.TestCase):
         ):
             api["collect"]({}, Path("."))
 
-    def test_gate_reuses_only_the_latest_successful_producer(self):
-        job = {"name": "checks", "conclusion": "success", "run_attempt": 1}
-        self.assertEqual(api["checks_attempt"]([job]), "1")
-        for jobs in ([], [job, job], [{**job, "conclusion": "cancelled"}]):
+    def test_failed_only_rerun_copies_checks_with_a_new_attempt(self):
+        # Run 49556537329, projected to the fields used by the gate.
+        original = {
+            "id": 152584504816,
+            "name": "checks",
+            "run_id": 49556537329,
+            "head_sha": "13d0d1aeaa01084f0a187e5eba54e6e49362394b",
+            "run_attempt": 1,
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-12-15T13:55:51Z",
+            "completed_at": "2026-12-15T13:57:07Z",
+        }
+        copied = {**original, "id": 152590837912, "run_attempt": 2}
+
+        def check(jobs):
+            return api["checks_attempt"](
+                jobs, original["run_id"], original["head_sha"], 2
+            )
+
+        attempt_two = [
+            {"name": "ci-gate", "conclusion": "failure"},
+            {"name": "codeql", "conclusion": "skipped"},
+            {"name": "pr-checks", "conclusion": "success"},
+            {"name": "code-scanning-gate", "conclusion": "skipped"},
+            copied,
+            {"name": "source-style-report", "conclusion": "success"},
+        ]
+        self.assertEqual(check([original, *attempt_two]), "1")
+        self.assertEqual(check([original, *attempt_two[:3]]), "1")
+        self.assertEqual(check([original]), "1")
+        fresh = {
+            **copied,
+            "started_at": "2026-12-15T14:04:33Z",
+            "completed_at": "2026-12-15T14:05:49Z",
+        }
+        self.assertEqual(check([original, fresh]), "2")
+        for jobs in ([], [original, original], [copied]):
             with self.assertRaises(ValueError):
-                api["checks_attempt"](jobs)
+                check(jobs)
+        for change in (
+            {"conclusion": "cancelled"},
+            {"conclusion": "failure"},
+            {"head_sha": "other"},
+            {"run_id": 1},
+            {"run_attempt": 3},
+            {"status": "in_progress"},
+            {"completed_at": None},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check([original, {**copied, **change}])
+        with self.assertRaises(ValueError):
+            check([{**original, "conclusion": "failure"}, copied])
+
+    def test_runner_uses_measured_job_limit(self):
+        timings = b'{"jobs":{"checks":{"p95_minutes":1.25},"build-and-test":{"p95_minutes":0.55}}}'
+        for job, seconds in (("checks", 113), ("build-and-test", 50)):
+            with (
+                patch.dict("os.environ", GITHUB_JOB=job),
+                patch.object(Path, "read_bytes", return_value=timings),
+                patch("subprocess.run") as run,
+            ):
+                api["run"]("node", "--test")
+                run.assert_called_once_with(
+                    ("node", "--test"), check=True, timeout=seconds
+                )

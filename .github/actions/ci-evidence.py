@@ -5,6 +5,7 @@
 import base64
 from collections import Counter
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -154,7 +155,14 @@ def events(path):
 
 
 def run(*args, **kwargs):
-    subprocess.run(args, check=True, timeout=90, **kwargs)
+    timings = json.loads(Path(".github/ci-timings.json").read_bytes())
+    job = (
+        "build-and-test"
+        if os.environ.get("GITHUB_JOB") == "build-and-test"
+        else "checks"
+    )
+    p95 = timings["jobs"][job]["p95_minutes"]
+    subprocess.run(args, check=True, timeout=math.ceil(p95 * 60 * 1.5), **kwargs)
 
 
 def components(directory):
@@ -308,16 +316,42 @@ def api(endpoint):
     return json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=20))
 
 
-def checks_attempt(jobs):
-    # A failed-only rerun keeps the successful producer from the previous attempt.
-    attempts = [
-        job["run_attempt"]
-        for job in jobs
-        if job["name"] == "checks" and job["conclusion"] == "success"
-    ]
-    if len(attempts) != 1 or type(attempts[0]) is not int or attempts[0] < 1:
-        raise ValueError("Expected one successful checks job")
-    return str(attempts[0])
+def checks_attempt(jobs, run_id, head_sha, current):
+    # Failed-only reruns copy successful jobs under new IDs and attempts, but
+    # retain execution timestamps. The copy can appear after ci-gate starts.
+    checks = {}
+    for job in jobs:
+        if job["name"] != "checks":
+            continue
+        attempt = job["run_attempt"]
+        if (
+            type(attempt) is not int
+            or not 1 <= attempt <= current
+            or attempt in checks
+            or job["run_id"] != run_id
+            or job["head_sha"] != head_sha
+        ):
+            raise ValueError("Ambiguous or mismatched checks job")
+        checks[attempt] = job
+
+    latest = max(checks, default=0)
+    if not latest or latest < current - 1 or len(checks) != latest:
+        raise ValueError("Incomplete checks history")
+    producer = latest
+    while True:
+        job = checks[producer]
+        if job["status"] != "completed" or job["conclusion"] != "success":
+            raise ValueError("Unsuccessful checks job")
+        times = (job["started_at"], job["completed_at"])
+        if not all(times):
+            raise ValueError("Missing checks execution times")
+        if producer == 1:
+            break
+        previous = checks[producer - 1]
+        if times != (previous["started_at"], previous["completed_at"]):
+            break
+        producer -= 1
+    return str(producer)
 
 
 def main(mode):
@@ -337,10 +371,21 @@ def main(mode):
         )
     ]
     if mode == "gate" and context[-1] != "1":
-        jobs = api(
-            f"repos/{context[0]}/actions/runs/{os.environ['GITHUB_RUN_ID']}/jobs?filter=latest&per_page=100"
+        endpoint = (
+            f"repos/{context[0]}/actions/runs/{context[3]}/jobs?filter=all&per_page=100"
         )
-        context[-1] = checks_attempt(jobs["jobs"])
+        jobs = api(endpoint)
+        rows = jobs["jobs"]
+        for page in range(2, math.ceil(jobs["total_count"] / 100) + 1):
+            rows.extend(api(f"{endpoint}&page={page}")["jobs"])
+        if len(rows) != jobs["total_count"]:
+            raise ValueError("Incomplete workflow job list")
+        head = (
+            payload["pull_request"]["head"]["sha"]
+            if event == "pull_request"
+            else context[1]
+        )
+        context[-1] = checks_attempt(rows, int(context[3]), head, int(context[-1]))
     context.append(git("rev-parse", "HEAD^{tree}").strip())
     if git("rev-parse", "HEAD").strip() != context[1]:
         raise ValueError("Wrong tested revision")
