@@ -459,6 +459,19 @@ end
         with self.assertRaisesRegex(ValueError, "local"):
             api["validate_limits"](limits)
 
+    def test_codeql_caller_timing(self):
+        import json
+        from datetime import date
+
+        jobs = json.loads(Path(".github/ci-timings.json").read_bytes())["jobs"]
+        self.assertIn("codeql", jobs)
+        clock = Mock()
+        clock.now.return_value.date.return_value = max(
+            date.fromisoformat(row["measured_at"]) for row in jobs.values()
+        )
+        with patch.dict(api["validate_limits"].__globals__, datetime=clock):
+            api["validate_limits"](api["workflow_limits"]())
+
     def test_optional_local_call_timing(self):
         import json
         import subprocess
