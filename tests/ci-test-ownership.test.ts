@@ -38,15 +38,18 @@ const trackedTests = (cwd: string) =>
 const quoted = (source: string) =>
   Array.from(source.matchAll(/["']([^"']+)["']/gu), ([, file]) => file)
 
-const platformNativeTests = new Map(
-  [
-    'tests/portal-service-identity-native.rb',
-    'tests/portal-service-identity-race-native.rb',
-    'tests/portal-service-initialize-native.rb',
-  ].map((file) => [
-    file,
-    "run by the WasalX platform's image compatibility test against the built Zammad image",
-  ]),
+// These contracts belong to the platform image compatibility runner.
+const platformNativeTests: string[] = JSON.parse(
+  execFileSync(
+    'python3',
+    [
+      '-I',
+      '-B',
+      '-c',
+      'import json, runpy; print(json.dumps(sorted(runpy.run_path(".github/actions/ci-selection.py")["PLATFORM_NATIVE_TESTS"])))',
+    ],
+    { cwd: repository, encoding: 'utf8' },
+  ),
 )
 
 function packageRubyTests(source: string) {
@@ -202,7 +205,8 @@ test('the full suite uses the PR gate workflow on an unconditional daily schedul
 })
 
 test('Tier 1 selects suites after checkout and retains full qualification', () => {
-  const steps = readWorkflows()['ci.yml'].jobs.checks.steps ?? []
+  const checks = readWorkflows()['ci.yml'].jobs.checks
+  const steps = checks.steps ?? []
   const selector = steps.findIndex((step) => step.id === 'suites')
   assert(selector > 0, 'suite selection must run after checkout')
   assert(
@@ -211,6 +215,29 @@ test('Tier 1 selects suites after checkout and retains full qualification', () =
       .some((step) => step.uses?.startsWith('actions/checkout@')),
   )
   assert.equal(steps[selector].if, "github.event_name == 'pull_request'")
+  assert.equal(
+    steps[selector].env?.REVIEW_BASE,
+    '${{ github.event.pull_request.base.sha }}',
+  )
+  assert.ok(
+    steps[selector].run?.includes(
+      'git show "$REVIEW_BASE:.github/actions/ci-selection.py"',
+    ),
+  )
+  assert.ok(
+    steps[selector].run?.includes(
+      'python3 -I -B "$RUNNER_TEMP/base-selection.py"',
+    ),
+  )
+  const shadow = steps.find((step) => step.id === 'shadow')
+  assert.equal(shadow?.if, steps[selector].if)
+  assert.equal(shadow?.run, 'python3 -I -B .github/actions/ci-selection.py')
+  const flags = (id: string) =>
+    ['package', 'ruby', 'components']
+      .map((suite) => '${{ steps.' + id + '.outputs.' + suite + ' }}')
+      .join(',')
+  assert.equal(checks.outputs?.['base-plan'], flags('suites'))
+  assert.equal(checks.outputs?.['shadow-plan'], flags('shadow'))
   const run = (command: string) =>
     steps.find((step) => step.run?.includes(command))
   const whenSelected = (suite: string) =>
@@ -743,11 +770,11 @@ test('code-scanning rejects malformed JSON, incomplete pages and invalid alert m
 })
 
 function ciOwnedTests() {
-  const workflowRuns = Object.values(readWorkflows()).flatMap(({ jobs }) =>
-    Object.values(jobs).flatMap(({ steps }) =>
-      (steps ?? []).flatMap(({ run }) => (run ? [run] : [])),
-    ),
-  )
+  // Count the full checks plan once. The package-off fallback is mutually
+  // exclusive with the ownership test inside test:package.
+  const workflowRuns = (readWorkflows()['ci.yml'].jobs.checks.steps ?? [])
+    .filter((step) => step.if !== "steps.suites.outputs.package == 'false'")
+    .flatMap(({ run }) => (run ? [run] : []))
   const ciCommands = workflowRuns.flatMap((run) =>
     run.split(/\r?\n/u).map((line) => line.trim()),
   )
@@ -762,24 +789,24 @@ function ciOwnedTests() {
     }),
   ]
 
-  const owned = new Set<string>()
+  const owned: string[] = []
   for (const command of commands) {
     const [runner, ...args] = command.split(/\s+/u)
-    if (runner === 'ruby' && args[0]) owned.add(args[0])
+    if (runner === 'ruby' && args[0]) owned.push(args[0])
     const testFlag = args.indexOf('--test')
     if (runner === 'node' && testFlag !== -1) {
-      for (const file of args.slice(testFlag + 1)) owned.add(file)
+      for (const file of args.slice(testFlag + 1)) owned.push(file)
     }
     if (command === 'python3 -I -B -m unittest discover -s tests -v') {
       for (const file of tracked(repository, 'tests/test*.py')) {
-        if (/^tests\/test[\p{L}\p{N}_]*\.py$/u.test(file)) owned.add(file)
+        if (/^tests\/test[\p{L}\p{N}_]*\.py$/u.test(file)) owned.push(file)
       }
     }
   }
 
   const packageTest = 'tests/zammad-package.test.ts'
-  if (owned.has(packageTest)) {
-    for (const file of packageRubyTests(read(packageTest))) owned.add(file)
+  if (owned.includes(packageTest)) {
+    for (const file of packageRubyTests(read(packageTest))) owned.push(file)
   }
 
   const componentDir = 'tests/zammad-sidebar-component'
@@ -792,21 +819,58 @@ function ciOwnedTests() {
       /^\s*include: \[([^\]]+)\]/mu.exec(
         read(componentDir + '/vitest.config.ts'),
       )?.[1] ?? ''
-    for (const file of quoted(include)) owned.add(componentDir + '/' + file)
+    for (const file of quoted(include)) owned.push(componentDir + '/' + file)
   }
   return owned
 }
 
-function assertOwned(tests: string[], owned: Set<string>) {
-  const missing = tests.filter(
-    (file) => !owned.has(file) && !platformNativeTests.has(file),
-  )
+function assertOwned(tests: string[], owned: string[]) {
+  const missing = tests.filter((file) => !owned.includes(file))
   assert.deepEqual(
     missing,
     [],
     'Tests missing a CI runner or allowlist entry: ' + missing.join(', '),
   )
+  assert.deepEqual(
+    [...owned].sort(),
+    [...tests].sort(),
+    'Duplicate or stale test assignments',
+  )
 }
+
+test('ownership requires exact file identity and multiplicity', () => {
+  const files = ['a.test.ts', 'b.test.ts']
+  assertOwned(files, [...files])
+  for (const plan of [
+    ['a.test.ts', 'c.test.ts'],
+    ['a.test.ts', 'a.test.ts'],
+    [...files, 'b.test.ts'],
+    [...files, 'stale.test.ts'],
+  ])
+    assert.throws(() => assertOwned(files, plan))
+})
+
+test('gate rejects a relaxed selector and accepts a full fallback', () => {
+  const step = readWorkflows()['ci.yml'].jobs['ci-gate'].steps?.find(
+    (step) => step.name === 'Compare suite decisions',
+  )
+  assert.ok(step?.run)
+  assert.equal(step.if, "github.event_name == 'pull_request'")
+  assert.deepEqual(step.env, {
+    BASE_PLAN: '${{ needs.checks.outputs.base-plan }}',
+    SHADOW_PLAN: '${{ needs.checks.outputs.shadow-plan }}',
+  })
+  const compare = (base: string, shadow: string) =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', step.run!], {
+      env: { BASE_PLAN: base, SHADOW_PLAN: shadow },
+    }).status
+  const full = 'true,true,true'
+  assert.equal(compare(full, full), 0)
+  assert.equal(compare('false,true,false', 'false,true,false'), 0)
+  for (const plan of ['true,false,true', '', 'true,true', 'true,true,unknown'])
+    assert.equal(compare(full, plan), 1)
+  assert.equal(compare(',,', ',,'), 1)
+})
 
 test('package Ruby contracts have the same ownership before and after formatting', () => {
   const original = `
@@ -843,10 +907,11 @@ for (const file of [
 test('tracked test files have a CI runner or a platform allowlist entry', () => {
   const files = trackedTests(repository)
   const owned = ciOwnedTests()
-  assertOwned(files, owned)
-  for (const [file, reason] of platformNativeTests) {
+  assertOwned(files, [...owned, ...platformNativeTests])
+  for (const file of platformNativeTests) {
+    assert.match(file, /^tests\/[^/]+-native\.rb$/u)
     assert.ok(
-      reason && files.includes(file) && !owned.has(file),
+      files.includes(file) && !owned.includes(file),
       'Stale test allowlist entry: ' + file,
     )
   }

@@ -10,6 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -102,16 +103,7 @@ class TestTierOneSelection(unittest.TestCase):
         prev_cwd = os.getcwd()
         try:
             os.chdir(checkout or self.directory)
-            try:
-                return self.selector.select(event, str(event_path))
-            except (
-                KeyError,
-                OSError,
-                TypeError,
-                ValueError,
-                subprocess.SubprocessError,
-            ):
-                return set(SUITES), "full suite for unreadable inputs"
+            return self.selector.select(event, str(event_path))
         finally:
             os.chdir(prev_cwd)
 
@@ -138,6 +130,45 @@ class TestTierOneSelection(unittest.TestCase):
         values = dict(line.split("=") for line in output.read_text().splitlines())
         self.assertEqual(values, {suite: "false" for suite in SUITES})
         self.assertIn("inert docs", result.stdout)
+
+    def test_bad_diff_cannot_narrow_selection(self):
+        base, head = "a" * 40, "b" * 40
+        pr = {"base": {"sha": base}, "head": {"sha": head}}
+        parents = f"{base} {head}".encode()
+        metadata = f":100644 100644 {base} {head} M".encode()
+        record = metadata + b"\0SECURITY.md\0"
+        for diff in (
+            b"",
+            record[:-1],
+            record * 2,
+            record.replace(b"SECURITY.md", b"docs/../unknown.md"),
+            record.replace(b"SECURITY.md", b"docs/\xff.md"),
+            record.replace(base.encode(), b"0"),
+            subprocess.TimeoutExpired("git", 5),
+        ):
+            with (
+                self.subTest(diff=diff),
+                patch.object(self.selector, "git", side_effect=[parents, diff]),
+            ):
+                self.assertEqual(self.select(pr)[0], SUITES)
+
+    def test_unknown_or_empty_owner_runs_all(self):
+        for owners in (set(), {"missing"}):
+            with (
+                self.subTest(owners=owners),
+                patch.dict(self.selector.EXTRA_OWNERS, {"AGENTS.md": owners}),
+            ):
+                self.assertEqual(self.selector.affected("AGENTS.md"), SUITES)
+
+    def test_platform_contracts_and_policy_inputs_run_all(self):
+        for path in PLATFORM_NATIVE_ALLOWLIST | {
+            ".github/ci-timings.json",
+            ".github/ci-settings.json",
+            ".github/actions/ci-selection.py",
+            "tests/zammad-sidebar-component/vitest.config.ts",
+        }:
+            with self.subTest(path=path):
+                self.assertEqual(self.selector.affected(path), SUITES)
 
     def test_inert_docs_skip_heavy_suites(self):
         self.write(INERT_DOC, "changed\n")
@@ -231,6 +262,8 @@ class TestSelectorInvariants(unittest.TestCase):
         )
         self.assertEqual(reachable, selector.SUITES)
         self.assertEqual(selector.affected("docs/guide.md"), set())
+
+        self.assertEqual(selector.PLATFORM_NATIVE_TESTS, PLATFORM_NATIVE_ALLOWLIST)
 
         # 0 orphan test files: every tracked test maps to a runner or allowlist.
         tracked = subprocess.check_output(

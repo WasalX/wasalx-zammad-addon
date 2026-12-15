@@ -157,7 +157,48 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
   }
   const packageSource = 'zammad-package/package-source.json'
   const missing = /needs a VERDICT: GO/u
+  const relaxed = structuredClone(policy)
+  delete relaxed.classes.production
+  const additive = structuredClone(policy)
+  additive.classes.production.push('new/file')
+  const policyCases = [
+    ['deleted policy even with GO', null, [go], /Candidate policy/u],
+    ['relaxed policy even with GO', relaxed, [go], /Candidate policy/u],
+    [
+      'candidate cannot authorize its own reviewer',
+      { ...policy, reviewerAccountIds: [123] },
+      [go],
+      /Candidate policy/u,
+    ],
+    ['additive policy without GO', additive, [], missing],
+    ['additive policy with GO', additive, [go], undefined],
+  ] as const
   const cases = [
+    ...policyCases.map(
+      ([name, proposed, comments, failure]) =>
+        [
+          name,
+          policyPath,
+          comments,
+          failure,
+          'pull_request',
+          '',
+          'once',
+          proposed,
+        ] as const,
+    ),
+    ...[
+      '.github/ci-timings.json',
+      '.github/ci-settings.json',
+      '.github/test-inventory.json',
+      '.github/ci-exceptions.json',
+      '.github/actions/ci-evidence.py',
+      '.github/evidence/results.json',
+      'scripts/check-changed.py',
+      'tests/zammad-package.test.ts',
+      'tests/zammad-sidebar-component/vitest.config.ts',
+      'tests/zammad-sidebar-component/tsconfig.json',
+    ].map((path) => [path + ' without GO', path, [], missing] as const),
     ['package source without a GO', packageSource, [], missing],
     ['same package source change with an exact-head GO', packageSource, [go]],
     [
@@ -291,6 +332,7 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
     event = 'pull_request',
     retryEndpoint = '',
     retryMode = 'once',
+    proposed = policy,
   ] of cases) {
     await t.test(name, () => {
       const queued = event === 'merge_group'
@@ -299,11 +341,21 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
         : { pull_request: pr }
       writeFileSync(eventPath, JSON.stringify(eventPayload))
       writeFileSync(fixture + '.attempts', '')
-      const files = [[{ filename: path, status: 'modified' }]]
+      const deleted = proposed === null
+      const files = [
+        [{ filename: path, status: deleted ? 'removed' : 'modified' }],
+      ]
       writeFileSync(
         fixture,
         JSON.stringify({
           graphql: queueEntry,
+          [`${repo}/contents/.github?ref=${candidate}`]: [
+            ...(deleted ? [] : [{ name: 'critical-paths.json', type: 'file' }]),
+            { name: 'critical-review.py', type: 'file' },
+          ],
+          [`${repo}/contents/${policyPath}?ref=${candidate}`]: deleted
+            ? null
+            : proposed,
           [`${repo}/contents/.github?ref=${base}`]: [
             { name: 'critical-paths.json', type: 'file' },
             { name: 'critical-review.py', type: 'file' },
