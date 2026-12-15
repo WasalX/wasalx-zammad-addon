@@ -530,6 +530,7 @@ test('PR checks run independently before the CI gate', () => {
   assert.deepEqual(jobs['ci-gate'].needs, [
     'checks',
     'candidate-gate',
+    'confirmation',
     'pr-checks',
     'codeql',
     'code-scanning-gate',
@@ -858,7 +859,8 @@ function ciOwnedTests() {
   if (
     steps.some(
       ({ run }) =>
-        run === 'python3 -I -B .github/actions/ci-evidence.py python',
+        run?.split('\n')[0] ===
+        'python3 -I -B "$RUNNER_TEMP/ci-evidence.py" python | tee "$RUNNER_TEMP/python.log"',
     )
   ) {
     for (const file of tracked(repository, 'tests/test*.py')) {

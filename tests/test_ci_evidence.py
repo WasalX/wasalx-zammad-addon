@@ -4,7 +4,7 @@
 import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import runpy
 import unittest
 
@@ -550,3 +550,266 @@ test('guarded', async () => {
             report = api["collect"]({"node": {name}}, directory)["node"]
             self.assertEqual(report["ids"], [name + "::guarded"])
             self.assertEqual(report["results"], [[name + "::guarded", "passed"]])
+
+
+class Cost(unittest.TestCase):
+    def setUp(self):
+        self.today = api["date"](2026, 12, 15)
+        self.path = "tests/example.rb"
+        self.profile = dict(
+            suite="ruby",
+            environment="linux",
+            runner="hosted",
+            toolchain="ruby",
+            workload="full",
+            cache="uncached",
+            parallelism=1,
+        )
+        self.policy = dict(
+            profile=self.profile,
+            absolute_seconds=2,
+            relative_percent=20,
+            minimum_history=2,
+            history=[],
+            gaps=[],
+        )
+        for code in ("recent_gap", "conflict_gap", "attribution_gap"):
+            self.policy["gaps"].append(
+                dict(code=code, owner="Delivery", due="2026-12-15", open=True)
+            )
+        for run in ("11", "12"):
+            self.policy["history"].append(
+                dict(
+                    run_id=run,
+                    attempt=1,
+                    success=True,
+                    source="main",
+                    profile=self.profile.copy(),
+                    cached=False,
+                    date="2026-11-10",
+                    files={self.path: 10},
+                )
+            )
+
+    def decide(self, *values, primary=False, attributed=True, **kwargs):
+        return api["cost_decision"](
+            self.policy,
+            self.profile,
+            self.path,
+            values,
+            "13",
+            self.today,
+            attributed,
+            primary,
+            **kwargs,
+        )
+
+    def test_confirmed_ceiling_and_cold_start(self):
+        for baseline in ([], self.policy["history"]):
+            for row in baseline:
+                row["files"][self.path] = 0
+            self.policy["history"] = baseline
+            self.assertEqual(self.decide(30.000)["exit"], 0)
+            self.assertEqual(self.decide(30.001, primary=True)["exit"], 3)
+            self.assertEqual(self.decide(30.001)["exit"], 1)
+            self.assertIn(
+                "ceiling", self.decide(30.001, 30.001, attributed=False)["failures"]
+            )
+
+    def test_strict_thresholds(self):
+        for absolute, relative in ((3, 10), (1, 30), (2, 10), (1, 20)):
+            self.policy.update(absolute_seconds=absolute, relative_percent=relative)
+            self.assertEqual(self.decide(12, primary=True)["exit"], 0)
+        self.policy.update(absolute_seconds=1.999, relative_percent=19.999)
+        self.assertEqual(self.decide(12, primary=True)["exit"], 3)
+        self.assertIn("regression", self.decide(12, 12)["failures"])
+        self.assertEqual(
+            self.decide(12, 12, attributed=False)["warnings"], ["attribution_gap"]
+        )
+
+    def test_gap_deadline_survives_quiet_run(self):
+        result = self.decide(14, 10)
+        self.assertEqual(result["exit"], 0)
+        self.assertIn("conflict_gap", result["warnings"])
+        self.assertEqual(result["seconds"], [14, 10])
+        self.policy["history"] = []
+        self.assertIn("recent_gap", self.decide(10)["warnings"])
+        self.today = self.today.replace(day=16)
+        self.assertEqual(self.decide(10)["failures"], ["expired_recent_gap"])
+        self.assertIn("expired_conflict_gap", self.decide(31, 10)["failures"])
+        self.assertIn("ceiling", self.decide(31, 31)["failures"])
+
+    def test_only_current_file_gaps_block(self):
+        for gap in self.policy["gaps"]:
+            gap["due"] = "2026-12-14"
+        self.assertEqual(self.decide(10)["exit"], 0)
+        self.assertEqual(self.decide(14, 10)["failures"], ["expired_conflict_gap"])
+        self.policy["gaps"].clear()
+        self.assertEqual(self.decide(10)["exit"], 0)
+        self.path = "tests/new.rb"
+        self.assertEqual(self.decide(10)["failures"], ["missing_recent_gap"])
+
+    def test_history_window_and_toolchain_rollover(self):
+        self.assertEqual(self.decide(10)["count"], 2)
+        row = self.policy["history"][0]
+        with patch.dict(row, date="2026-11-09"):
+            result = self.decide(10)
+            self.assertEqual(result["count"], 1)
+            self.assertIsNone(result["baseline"])
+            self.assertEqual(result["warnings"], ["recent_gap"])
+        self.policy["profile"] = self.profile.copy()
+        for key in self.profile:
+            with self.subTest(key=key), patch.dict(self.profile, {key: "other"}):
+                self.assertEqual(self.decide(30)["warnings"], ["recent_gap"])
+                self.assertEqual(self.decide(30.001, primary=True)["exit"], 3)
+                self.assertEqual(self.decide(31, 31)["failures"], ["ceiling"])
+
+    def test_partial_paired_base(self):
+        for plan in ("node", "package", "ruby", "components", "components+ruby"):
+            self.profile["workload"] = plan
+            for row in self.policy["history"]:
+                row.update(profile=self.profile.copy(), source="paired_base")
+            self.assertEqual(self.decide(10)["baseline"], 10)
+            self.assertEqual(self.decide(14, 14)["failures"], ["regression"])
+
+    def test_history_provenance(self):
+        self.assertEqual(self.decide(10)["exit"], 0)
+        row = self.policy["history"][0]
+        for key, value in dict(
+            source="candidate",
+            date="2026-12-16",
+            cached=True,
+            attempt=2,
+            success=False,
+            run_id="13",
+        ).items():
+            with (
+                self.subTest(key=key),
+                patch.dict(row, {key: value}),
+                self.assertRaises(ValueError),
+            ):
+                self.decide(10)
+        with patch.dict(row, run_id="12"), self.assertRaises(ValueError):
+            self.decide(10)
+        for key in self.profile:
+            with self.subTest(key=key), patch.dict(row["profile"], {key: "other"}):
+                self.assertEqual(self.decide(10)["count"], 1)
+                self.assertEqual(self.decide(10)["warnings"], ["recent_gap"])
+
+    def test_independent_observations(self):
+        first = dict(
+            run_id=13,
+            run_attempt=1,
+            id=14,
+            labels=["ubuntu-24.04"],
+            name="checks",
+            head_sha="head",
+            conclusion="success",
+        )
+        second = dict(first, id=15, name="confirmation")
+        bind = api["observation_ids"]
+        self.assertEqual(
+            len(bind([first, second], 13, "head", ["checks", "confirmation"])), 2
+        )
+        for change in (
+            dict(id=14),
+            dict(labels=["ubuntu-slim"]),
+            dict(name="checks"),
+            dict(run_attempt=2),
+            dict(run_id=22),
+            dict(head_sha="other"),
+            dict(conclusion="failure"),
+        ):
+            with (
+                self.subTest(change=change),
+                patch.dict(second, change),
+                self.assertRaises(ValueError),
+            ):
+                bind([first, second], 13, "head", ["checks", "confirmation"])
+        with self.assertRaises(ValueError):
+            bind([first], 13, "head", ["checks", "confirmation"])
+        with self.assertRaises(ValueError):
+            self.decide()
+        with self.assertRaises(ValueError):
+            self.decide(10, 10, primary=True)
+        self.assertEqual(self.decide(31, primary=True, functional=False)["exit"], 1)
+
+    def test_protected_workloads_and_mandatory_timers(self):
+        import json
+
+        report = api["cost_report"]
+        for name in ("fast", "full", "node"):
+            with self.subTest(workload=name):
+                policy = json.loads(Path(api["BUDGETS"]).read_text())
+                cohort = policy["cohorts"][name]
+                context = ["repo", "sha", "ref", "13", "1", "tree", "base", "head"]
+                legs = {"ruby": {self.path}}
+                test = self.path + "::test"
+                record = dict(
+                    context=context,
+                    legs={"ruby": dict(ids=[test], results=[[test, "passed"]])},
+                    wall={self.path: 30.001},
+                    python={"tests/test_a.py": 1},
+                )
+
+                def read(*args):
+                    if args[0] == "show":
+                        self.assertEqual(args[1], "base:" + api["BUDGETS"])
+                        return json.dumps(policy)
+                    if args[0] == "ls-tree":
+                        return "changed package.json and pnpm-lock.yaml"
+                    if args[0] == "ls-files":
+                        return "tests/test_a.py"
+                    return self.path
+
+                clock = Mock()
+                clock.now.return_value.date.return_value = self.today
+                with patch.dict(report.__globals__, git=read, datetime=clock):
+                    self.assertEqual(report([record], context, legs, name, True), 3)
+                    self.assertEqual(report([record], context, legs, name, False), 1)
+                    self.assertEqual(
+                        report(
+                            [record, copy.deepcopy(record)], context, legs, name, False
+                        ),
+                        1,
+                    )
+                    record["wall"][self.path] = 30
+                    self.assertEqual(report([record], context, legs, name, False), 0)
+                    with self.assertRaises(ValueError):
+                        report([record, record], context, legs, name, False)
+                    for gap in cohort["gaps"]:
+                        gap["due"] = "2026-12-14"
+                    self.assertEqual(report([record], context, legs, name, False), 1)
+                    self.assertEqual(
+                        report([record], context, legs, name, True, collect_only=True),
+                        0,
+                    )
+                    record["wall"][self.path] = 31
+                    self.assertEqual(
+                        report([record], context, legs, name, True, collect_only=True),
+                        3,
+                    )
+                    record["wall"].clear()
+                    with self.assertRaises(ValueError):
+                        report([record], context, legs, name, False)
+
+    def test_workflow_confirmation_is_conditional(self):
+        workflow = Path(".github/workflows/ci.yml").read_text()
+        confirmation = workflow.split("\n  confirmation:\n")[1].split("\n  ci-gate:\n")[
+            0
+        ]
+        for clause in (
+            "github.run_attempt == 1",
+            "needs.checks.result == 'success'",
+            "needs.checks.outputs.confirm == 'true'",
+            "needs.candidate-gate.result == 'success'",
+            "needs.pr-checks.outputs.dependency-review == 'success'",
+            "- *collect",
+        ):
+            self.assertIn(clause, confirmation)
+        self.assertIn('python3 -I -B "$RUNNER_TEMP/ci-evidence.py" python', workflow)
+        self.assertIn("- *python-tests", confirmation)
+        gate = workflow.split("\n  ci-gate:\n")[1].split("\n  codeql:\n")[0]
+        self.assertIn('"$RUNNER_TEMP/ci-evidence.py" gate', gate)
+        self.assertNotIn(" -B .github/actions/ci-evidence.py", gate)
+        self.assertIn("needs.confirmation.outputs.reports", gate)

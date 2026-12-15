@@ -5,6 +5,8 @@
 import base64
 from collections import Counter
 from datetime import date, datetime, timezone
+from decimal import Decimal
+from statistics import median
 import time
 import json
 import math
@@ -344,11 +346,9 @@ def events(path, wall=None):
 
 def runner_limit():
     timings = json.loads(Path(".github/ci-timings.json").read_bytes())
-    job = (
-        "build-and-test"
-        if os.environ.get("GITHUB_JOB") == "build-and-test"
-        else "checks"
-    )
+    job = os.environ.get("GITHUB_JOB")
+    if job not in ("build-and-test", "fast-confirmation", "confirmation"):
+        job = "checks"
     p95 = timings["jobs"][job]["p95_minutes"]
     if type(p95) not in (int, float) or not math.isfinite(p95) or p95 <= 0:
         raise ValueError(f"{job}: invalid runner limit")
@@ -673,24 +673,23 @@ def phases(job):
 
 def python_tests():
     wall = {}
-    for file in git("ls-files", "tests/test*.py").splitlines():
-        if Path(file).parent == Path("tests") and Path(file).stem.isidentifier():
-            measure(
-                wall,
-                file,
-                run,
-                sys.executable,
-                "-I",
-                "-B",
-                "-m",
-                "unittest",
-                "discover",
-                "-s",
-                "tests",
-                "-v",
-                "-p",
-                Path(file).name,
-            )
+    for file in sorted(python_files()):
+        measure(
+            wall,
+            file,
+            run,
+            sys.executable,
+            "-I",
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tests",
+            "-v",
+            "-p",
+            Path(file).name,
+        )
     if not wall:
         raise ValueError("No Python test files")
     print("Python file seconds", json.dumps(wall))
@@ -713,6 +712,250 @@ def compare_reports(base, candidate, context, legs):
                 raise ValueError(f"{leg}: candidate {key} differ from base")
 
 
+def observation_ids(jobs, run, head, names):
+    """Bind samples to original successful jobs, never to labels in a report."""
+    result = []
+    seen = set()
+    for name, sample in zip(names, ("primary", "confirmation")):
+        matches = [j for j in jobs if j["name"] == name and j["run_attempt"] == 1]
+        if len(matches) != 1:
+            raise ValueError("Missing or duplicate first attempt")
+        job = matches[0]
+        if (
+            job["run_id"] != run
+            or job["head_sha"] != head
+            or job["labels"] != ["ubuntu-24.04"]
+            or job["conclusion"] != "success"
+            or type(job["id"]) is not int
+            or job["id"] <= 0
+            or job["id"] in seen
+        ):
+            raise ValueError("Invalid observation identity")
+        seen.add(job["id"])
+        result.append(
+            dict(run_id=str(run), attempt=1, job_id=str(job["id"]), sample=sample)
+        )
+    return result
+
+
+def amount(value):
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError("Invalid cost")
+    return Decimal(str(value))
+
+
+def comparable_history(policy, profile, run, today):
+    rows = []
+    seen = {run}
+    for row in policy["history"]:
+        day = date.fromisoformat(row["date"])
+        if (
+            row["source"] not in ("main", "paired_base")
+            or row["success"] is not True
+            or row["cached"] is not False
+            or type(row["attempt"]) is not int
+            or row["attempt"] != 1
+            or not re.fullmatch("[1-9][0-9]*", row["run_id"])
+            or row["run_id"] in seen
+            or day > today
+        ):
+            raise ValueError("Untrusted comparison")
+        seen.add(row["run_id"])
+        if policy["profile"] == row["profile"] == profile and (today - day).days <= 35:
+            rows.append(row)
+    return rows
+
+
+def cost_decision(
+    policy, profile, path, values, run, today, attributed, primary, functional=True
+):
+    if not functional:
+        return {"exit": 1, "failures": ["functional"]}
+    if (
+        len(values) not in (1, 2)
+        or (primary and len(values) != 1)
+        or policy["minimum_history"] < 2
+    ):
+        raise ValueError("Invalid observation or cohort")
+    rows = comparable_history(policy, profile, run, today)
+    history = [amount(row["files"][path]) for row in rows if path in row["files"]]
+    base = median(history) if len(history) >= policy["minimum_history"] else None
+    if policy["absolute_seconds"] is None and policy["relative_percent"] is None:
+        if len(rows) >= policy["minimum_history"]:
+            raise ValueError("Missing reviewed margins")
+        absolute = relative = None
+    else:
+        absolute = amount(policy["absolute_seconds"])
+        relative = amount(policy["relative_percent"])
+    times = list(map(amount, values))
+    ceiling = [t > 30 for t in times]
+    regression = [
+        bool(base) and t - base > absolute and (t - base) * 100 > base * relative
+        for t in times
+    ]
+    trigger = ceiling[0] or regression[0]
+    warnings = [] if base else ["recent_gap"]
+    failures = []
+    if len(times) == 2:
+        if all(ceiling):
+            failures.append("ceiling")
+        if all(regression):
+            if attributed:
+                failures.append("regression")
+            else:
+                warnings.append("attribution_gap")
+        if ceiling[0] != ceiling[1] or regression[0] != regression[1]:
+            warnings.append("conflict_gap")
+    gaps = {}
+    for gap in policy["gaps"]:
+        code = gap["code"]
+        if (
+            code in gaps
+            or code not in ("recent_gap", "conflict_gap", "attribution_gap")
+            or not gap["owner"].strip()
+            or gap["open"] is not True
+        ):
+            raise ValueError("Invalid protected gap")
+        gaps[code] = date.fromisoformat(gap["due"])
+    for code in warnings:
+        if code not in gaps:
+            failures.append("missing_" + code)
+        elif today > gaps[code]:
+            failures.append("expired_" + code)
+    return dict(
+        file=path,
+        seconds=list(values),
+        baseline=base,
+        count=len(history),
+        mad=median(abs(t - base) for t in history) if base is not None else None,
+        warnings=warnings,
+        failures=failures,
+        trigger=trigger,
+        exit=1
+        if failures
+        else (3 if primary else 1)
+        if trigger and len(times) == 1
+        else 0,
+    )
+
+
+BUDGETS = ".github/ci-evidence/budgets.json"
+
+
+def cost_report(
+    records, context, legs, workload, primary, shadow=False, collect_only=False
+):
+    if context[4] != "1":
+        raise ValueError("Cost evidence requires first-attempt producers")
+    revision = "HEAD" if shadow or len(context) == 6 else context[6]
+    policy = json.loads(git("show", f"{revision}:{BUDGETS}"))
+    if (
+        policy["schema_version"] != 1
+        or policy["ceiling_seconds"] != 30
+        or policy["confirmation"]
+        != {"trigger": "ceiling_or_both", "samples": 2, "stop": "after_second"}
+    ):
+        raise ValueError("Unexpected cost policy")
+    profile = dict(
+        suite="components" if workload == "fast" else "ci",
+        environment="ubuntu-24.04",
+        runner="github-hosted-x64",
+        toolchain=git(
+            "ls-tree",
+            "HEAD",
+            "pnpm-lock.yaml",
+            ".github/actions/ci-pnpm/action.yml",
+            "package.json",
+        ).strip(),
+        workload=workload,
+        cache="uncached",
+        parallelism=1,
+    )
+    cohort = policy["cohorts"][workload]
+    changed = set(
+        git(
+            "diff",
+            "--name-only",
+            "--no-renames",
+            context[6] if len(context) > 6 else "HEAD^",
+            "HEAD",
+        ).splitlines()
+    )
+
+    today = datetime.now(timezone.utc).date()
+    walls = []
+    for record in records:
+        verify(record, context, legs)
+        check_wall(record["wall"], legs)
+        wall = record["wall"].copy()
+        if workload != "fast":
+            check_wall(record["python"], {"python": python_files()})
+            wall.update(record["python"])
+        walls.append(wall)
+    # Use unchanged files as controls. Require a reference on both observations
+    # and refuse attribution when the median control also crosses the noise band.
+    rows = comparable_history(cohort, profile, context[3], today)
+    controls = []
+    for path in walls[0].keys() - changed:
+        samples = [amount(r["files"][path]) for r in rows if path in r["files"]]
+        if len(samples) >= cohort["minimum_history"] and median(samples):
+            controls.append((path, median(samples)))
+    attributable = bool(controls) and all(
+        median((amount(wall[path]) - base) * 100 / base for path, base in controls)
+        <= amount(cohort["relative_percent"])
+        for wall in walls
+    )
+    metrics = [
+        cost_decision(
+            cohort,
+            profile,
+            path,
+            [wall[path] for wall in walls],
+            context[3],
+            today,
+            attributable and path in changed,
+            primary,
+        )
+        for path in sorted(walls[0])
+    ]
+    trigger = any(m["trigger"] for m in metrics)
+    if len(records) == 2 and not trigger:
+        raise ValueError("Unplanned confirmation")
+    code = (
+        1 if any(m["exit"] == 1 for m in metrics) else 3 if trigger and primary else 0
+    )
+    print(
+        json.dumps(
+            dict(
+                schema_version=1,
+                profile=profile,
+                metrics=metrics,
+                gaps=cohort["gaps"],
+                history_runs=[(r["run_id"], r["date"]) for r in rows],
+                status={
+                    1: "FAIL",
+                    3: "CONFIRMATION_NEEDED",
+                    0: "WARN" if any(m["warnings"] for m in metrics) else "PASS",
+                }[code],
+            ),
+            default=float,
+            sort_keys=True,
+        )
+    )
+    # Functional checks schedule confirmation. The gate enforces file failures.
+    if collect_only:
+        return 3 if trigger else 0
+    return code
+
+
+def python_files():
+    return {
+        file
+        for file in git("ls-files", "tests/test*.py").splitlines()
+        if Path(file).parent == Path("tests") and Path(file).stem.isidentifier()
+    }
+
+
 def main(mode):
     if mode == "python":
         scan_sources()
@@ -722,7 +965,15 @@ def main(mode):
     payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     selector = runpy.run_path(str(Path(__file__).with_name("ci-selection.py")))
     selection, _ = selector["select"](event, os.environ["GITHUB_EVENT_PATH"])
-    legs = plan(selection, mode == "fast")
+    fast = mode in ("fast", "fast-final")
+    legs = plan(selection, fast)
+    workload = (
+        "fast"
+        if fast
+        else "full"
+        if selection == selector["SUITES"]
+        else "+".join(sorted(selection)) or "node"
+    )
     context = [
         os.environ[key]
         for key in (
@@ -733,7 +984,7 @@ def main(mode):
             "GITHUB_RUN_ATTEMPT",
         )
     ]
-    if mode == "gate":
+    if mode in ("gate", "fast-final"):
         endpoint = (
             f"repos/{context[0]}/actions/runs/{context[3]}/jobs?filter=all&per_page=100"
         )
@@ -748,13 +999,19 @@ def main(mode):
             if event == "pull_request"
             else context[1]
         )
-        context[-1] = checks_attempt(rows, int(context[3]), head, int(context[-1]))
-        producer = next(
-            job
-            for job in rows
-            if job["name"] == "checks" and str(job["run_attempt"]) == context[-1]
-        )
-        print("Checks seconds", json.dumps(phases(producer)))
+        if fast:
+            observations = observation_ids(
+                rows, int(context[3]), head, ["build-and-test", "fast-confirmation"]
+            )
+            print(json.dumps(observations))
+        else:
+            context[-1] = checks_attempt(rows, int(context[3]), head, int(context[-1]))
+            producer = next(
+                job
+                for job in rows
+                if job["name"] == "checks" and str(job["run_attempt"]) == context[-1]
+            )
+            print("Checks seconds", json.dumps(phases(producer)))
     context.append(git("rev-parse", "HEAD^{tree}").strip())
     if git("rev-parse", "HEAD").strip() != context[1]:
         raise ValueError("Wrong tested revision")
@@ -778,12 +1035,35 @@ def main(mode):
         verify(record, context, legs)
         if mode == "run":
             record["limits"] = limits
+            record["python"] = json.loads(os.environ["PYTHON_WALL"])
+        record["producer"] = os.environ["GITHUB_JOB"]
+        if (
+            record["producer"] in ("checks", "build-and-test")
+            and os.environ.get("COST_PRIMARY") == "true"
+        ):
+            code = cost_report(
+                [record], context, legs, workload, True, collect_only=mode == "run"
+            )
+            if code == 1:
+                return 1
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                print("confirm=" + str(code == 3).lower(), file=out)
+        if "GITHUB_OUTPUT" in os.environ:
             encoded = base64.b64encode(
                 zlib.compress(json.dumps(record).encode())
             ).decode()
             with open(os.environ["GITHUB_OUTPUT"], "a") as out:
                 print("reports=" + encoded, file=out)
         return
+    if mode == "fast-final":
+        first, second = map(decode, (os.environ["REPORTS"], os.environ["CONFIRMATION"]))
+        compare_reports(first, second, context, legs)
+        if [first["producer"], second["producer"]] != [
+            "build-and-test",
+            "fast-confirmation",
+        ]:
+            raise ValueError("Wrong fast producers")
+        return cost_report([first, second], context, legs, workload, False)
     if mode not in ("gate", "shadow"):
         raise ValueError("Unknown evidence mode")
     screen(event, payload)
@@ -806,7 +1086,30 @@ def main(mode):
         external = selector["PLATFORM_NATIVE_TESTS"]
         if git("diff", "--name-only", PIN, "HEAD", "--", *sorted(external)):
             raise ValueError("Native contracts differ from the platform receipt")
+        if os.environ["GITHUB_JOB"] == "candidate-gate":
+            # A proposed policy is data for the isolated shadow only.
+            return int(
+                cost_report([record], context, legs, workload, True, shadow=True) == 1
+            )
+        records = [record]
+        names = ["checks"]
+        result = os.environ["CONFIRMATION_RESULT"]
+        if result == "success":
+            second = decode(os.environ["CONFIRMATION"])
+            compare_reports(record, second, context, legs)
+            records.append(second)
+            names.append("confirmation")
+        elif result != "skipped" or os.environ.get("CONFIRMATION"):
+            raise ValueError("Failed or unexpected confirmation")
+        if [r["producer"] for r in records] != names:
+            raise ValueError("Wrong cost producers")
+        print(json.dumps(observation_ids(rows, int(context[3]), head, names)))
+        return cost_report(records, context, legs, workload, False)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    try:
+        sys.exit(main(sys.argv[1]))
+    except (ValueError, KeyError, TypeError, ArithmeticError) as error:
+        print(json.dumps(dict(status="INVALID", error=str(error))))
+        sys.exit(2)

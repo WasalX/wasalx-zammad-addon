@@ -88,6 +88,23 @@
         "actions": 57,
         "python": 62
       }
+    },
+    "confirmation": {
+      "measured_at": "2026-12-14",
+      "p95_minutes": 1.25,
+      "note": "Initial estimate from checks on the same runner. Replace with direct first-attempt samples."
+    },
+    "fast-confirmation": {
+      "measured_at": "2026-12-14",
+      "p95_minutes": 0.55,
+      "note": "Initial estimate from build-and-test on the same runner. Replace with direct first-attempt samples.",
+      "workflow": ".github/workflows/main-fast.yml"
+    },
+    "fast-final": {
+      "measured_at": "2026-12-14",
+      "p95_minutes": 0.32,
+      "note": "Initial estimate from ci-gate on the same runner. Replace with direct first-attempt samples.",
+      "workflow": ".github/workflows/main-fast.yml"
     }
   }
 }
