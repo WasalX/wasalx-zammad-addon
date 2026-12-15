@@ -459,6 +459,57 @@ end
         with self.assertRaisesRegex(ValueError, "local"):
             api["validate_limits"](limits)
 
+    def test_optional_local_call_timing(self):
+        import json
+        import subprocess
+        from contextlib import chdir
+        from datetime import date
+
+        caller = ".github/workflows/ci.yml"
+        target = ".github/workflows/scan.yml"
+        with TemporaryDirectory() as temp, chdir(temp):
+            subprocess.run(["git", "init", "-q"], check=True)
+            Path(caller).parent.mkdir(parents=True)
+            Path(caller).write_text(
+                f"jobs:\n  scan:\n    uses: ./{target}\n"
+                "  remote:\n    uses: org/repo/.github/workflows/scan.yml@main\n"
+            )
+            Path(target).write_text(
+                "jobs:\n  analyze:\n    runs-on: ubuntu-latest\n    timeout-minutes: 4\n"
+            )
+            subprocess.run(["git", "add", caller, target], check=True)
+            limits = api["workflow_limits"]()
+
+        today = date(2026, 12, 15)
+        sample = {"measured_at": str(today), "p95_minutes": 2.5}
+        required = {"analyze": {**sample, "workflow": target}}
+
+        def validate(jobs):
+            data = {"workflow": caller, "measured_at": str(today), "jobs": jobs}
+            clock = Mock()
+            clock.now.return_value.date.return_value = today
+            with (
+                patch.dict(api["validate_limits"].__globals__, datetime=clock),
+                patch.object(
+                    Path, "read_bytes", return_value=json.dumps(data).encode()
+                ),
+            ):
+                api["validate_limits"](limits)
+
+        validate(required)
+        validate({**required, "scan": sample})
+        for jobs in [
+            {"scan": sample},
+            {**required, "unknown": sample},
+            {**required, "remote": sample},
+            {**required, "scan": None},
+            {**required, "scan": {**sample, "workflow": target}},
+            {**required, "scan": {**sample, "p95_minutes": 1}},
+            {**required, "scan": {**sample, "measured_at": "2025-01-01"}},
+        ]:
+            with self.subTest(jobs=jobs), self.assertRaises(ValueError):
+                validate(jobs)
+
     def test_ruby_classification(self):
         classify = api["ruby_unit"]
         self.assertTrue(classify("tests/portal-upload-expiry-test.rb"))
