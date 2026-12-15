@@ -530,6 +530,7 @@ test('PR checks run independently before the CI gate', () => {
   assert.deepEqual(jobs['ci-gate'].needs, [
     'checks',
     'candidate-gate',
+    'confirmation',
     'pr-checks',
     'codeql',
     'code-scanning-gate',

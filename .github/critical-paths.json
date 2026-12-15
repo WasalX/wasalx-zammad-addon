@@ -43,6 +43,7 @@
       ".github/actions/ci-evidence.py",
       ".github/ci-*.json",
       ".github/ci/**",
+      ".github/ci-evidence/**",
       ".github/critical-paths.json",
       ".github/critical-review.py",
       ".github/evidence/**",
