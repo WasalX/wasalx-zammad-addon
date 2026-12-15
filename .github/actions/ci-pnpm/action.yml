@@ -1,16 +1,13 @@
 name: Set up pnpm dependencies
-description: Set up Node and restore the add-on's pnpm store before a frozen install.
+description: Verify an exact pnpm store before a frozen install.
 
 outputs:
-  cache-hit:
-    description: Whether the exact store key was restored.
-    value: ${{ steps.store.outputs.cache-hit }}
-  cache-matched-key:
-    description: Store key restored by the cache action, if any.
-    value: ${{ steps.store.outputs.cache-matched-key }}
+  integrity:
+    description: Verified, clean-sampled, discarded or missing store.
+    value: ${{ steps.install.outputs.integrity }}
   cache-primary-key:
     description: Store key used by main to save the cache.
-    value: ${{ steps.store.outputs.cache-primary-key }}
+    value: ${{ steps.tools.outputs.key }}
 
 runs:
   using: composite
@@ -18,17 +15,28 @@ runs:
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with: {node-version: '24.22.3', package-manager-cache: false}
     - name: Enable pinned pnpm
+      id: tools
       shell: bash
+      env:
+        INPUTS: ${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '**/package.json', '**/.npmrc', 'patches/**', '.pnpmfile.*', '.github/actions/ci-pnpm/action.yml', '.github/actions/ci-evidence.py') }}
       run: |
         corepack enable
-        store=$(pnpm store path --silent)
-        echo "PNPM_STORE_PATH=$store" >> "$GITHUB_ENV"
+        test -s pnpm-lock.yaml
+        test -s pnpm-workspace.yaml
+        test -s package.json
+        node_version=$(node --version)
+        pnpm_version=$(pnpm --version)
+        echo "PNPM_STORE_PATH=$RUNNER_TEMP/addon-store" >> "$GITHUB_ENV"
+        echo "key=pnpm-$RUNNER_OS-$RUNNER_ARCH-$node_version-$pnpm_version-${INPUTS:?}" >> "$GITHUB_OUTPUT"
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: store
       with:
         path: ${{ env.PNPM_STORE_PATH }}
-        key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'patches/**') }}
-        restore-keys: pnpm-${{ runner.os }}-${{ runner.arch }}-
-    - name: Install Node dependencies
+        key: ${{ steps.tools.outputs.key }}
+    - name: Verify store and install dependencies
+      id: install
       shell: bash
-      run: pnpm install --frozen-lockfile
+      env:
+        STORE_KEY: ${{ steps.tools.outputs.key }}
+        MATCHED_KEY: ${{ steps.store.outputs.cache-matched-key }}
+      run: python3 -I -B .github/actions/ci-evidence.py cache

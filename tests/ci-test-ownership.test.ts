@@ -1049,3 +1049,24 @@ test('copyright guard rejects an unapproved source header', (t) => {
       .join(''),
   })
 })
+
+test('pnpm cache uses exact input keys and reports verified restores', () => {
+  const action = read('.github/actions/ci-pnpm/action.yml')
+  assert(!action.includes('restore-keys:'))
+  for (const input of [
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    '**/package.json',
+    'patches/**',
+    'node --version',
+    'pnpm --version',
+    'ci-evidence.py cache',
+  ]) {
+    assert(action.includes(input), input)
+  }
+  assert(
+    read('.github/workflows/ci.yml').includes(
+      'steps.pnpm-cache.outputs.integrity',
+    ),
+  )
+})

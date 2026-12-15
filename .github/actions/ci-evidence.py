@@ -3,6 +3,8 @@
 """Collect runner events in checks. Reconcile the raw records again in ci-gate."""
 
 import base64
+import hashlib
+import shutil
 from collections import Counter
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -62,6 +64,8 @@ def verify(record, context, plan):
         raise ValueError("Wrong execution context or missing/unexpected leg")
     for leg, files in plan.items():
         report = record["legs"][leg]
+        if set(report) != {"ids", "results"}:
+            raise ValueError("Only native per-ID results are supported")
         if {name.split("::", 1)[0] for name in report["ids"]} != files:
             raise ValueError(f"{leg}: discovered files differ from plan")
         reconcile(report["ids"], report["results"])
@@ -842,6 +846,108 @@ def cost_decision(
 BUDGETS = ".github/ci-evidence/budgets.json"
 
 
+def drift(policy, fixed, previous, walls, legs, controls, recent=()):
+    """Aggregate each snapshot before comparing costs, including removed paths."""
+    absolute = amount(policy["absolute_seconds"])
+    relative = amount(policy["relative_percent"])
+    groups = {path: leg for leg, files in legs.items() for path in files}
+    aliases = {}
+    for parent, children in policy.get("lineage", {}).items():
+        for path in [parent, *children]:
+            if path in aliases:
+                raise ValueError("ambiguous file lineage")
+            aliases[path] = parent
+            if path in groups:
+                groups[parent] = groups[path]
+
+    def totals(files):
+        result = Counter()
+        for path, seconds in files.items():
+            value = amount(seconds)
+            name = aliases.get(path, path)
+            result["file:" + name] += value
+            group = groups.get(path, groups.get(name))
+            if not group:
+                if path.endswith(".py"):
+                    group = "python"
+                elif path.startswith(str(COMPONENTS) + "/"):
+                    group = "components"
+                elif path.endswith(".rb"):
+                    group = "contracts"
+                else:
+                    group = "node"
+            result["suite:" + group] += value
+            # The package test already includes its child Ruby processes.
+            if group != "contracts":
+                result["critical_path"] += value
+        return result
+
+    def delta(value, base):
+        change = value - base
+        return dict(seconds=change, percent=change * 100 / base if base else None)
+
+    def crossed(change):
+        return (
+            change["seconds"] > absolute
+            and change["percent"] is not None
+            and change["percent"] > relative
+        )
+
+    reference, base = totals(fixed), totals(previous)
+    samples = list(map(totals, walls))
+    rolling = [
+        *map(totals, recent),
+        Counter({k: median(row[k] for row in samples) for k in samples[0]}),
+    ]
+    alerts = []
+    costs = {}
+    for name in sorted(reference.keys() | base.keys() | samples[-1].keys()):
+        value = median(row[name] for row in samples)
+        changes = dict(
+            fixed=delta(value, reference[name]), previous=delta(value, base[name])
+        )
+        rolling_value = median(row[name] for row in rolling)
+        changes.update(
+            rolling_fixed=delta(rolling_value, reference[name]),
+            rolling_previous=delta(rolling_value, base[name]),
+        )
+        costs[name] = changes
+        if any(map(crossed, changes.values())):
+            alerts.append(name)
+    ratios = [
+        (median(amount(w[path]) for w in walls) - amount(previous[path]))
+        * 100
+        / amount(previous[path])
+        for path in controls
+        if path in previous and amount(previous[path]) and all(path in w for w in walls)
+    ]
+    if ratios and median(ratios) > relative:
+        alerts = ["shared_runner"]
+    return dict(costs=costs, alerts=alerts, control_count=len(ratios))
+
+
+def drift_report(cohort, rows, walls, legs, changed):
+    by_id = {r["run_id"]: r["files"] for r in rows}
+    fixed = cohort.get("healthy_run")
+    previous = cohort.get("previous_run")
+    if (
+        fixed not in by_id
+        or previous not in by_id
+        or len(rows) < cohort["minimum_history"]
+    ):
+        return dict(alerts=["reference_gap"], fixed=fixed, previous=previous)
+    result = drift(
+        cohort,
+        by_id[fixed],
+        by_id[previous],
+        walls,
+        legs,
+        walls[0].keys() - changed,
+        [files for run, files in by_id.items() if run != fixed],
+    )
+    return dict(result, fixed=fixed, previous=previous)
+
+
 def cost_report(
     records, context, legs, workload, primary, shadow=False, collect_only=False
 ):
@@ -918,6 +1024,11 @@ def cost_report(
         )
         for path in sorted(walls[0])
     ]
+    trend = drift_report(cohort, rows, walls, legs, changed)
+    if trend["alerts"]:
+        print(
+            "::warning::" + json.dumps(dict(id="ci.drift", conditions=trend["alerts"]))
+        )
     trigger = any(m["trigger"] for m in metrics)
     if len(records) == 2 and not trigger:
         raise ValueError("Unplanned confirmation")
@@ -930,12 +1041,15 @@ def cost_report(
                 schema_version=1,
                 profile=profile,
                 metrics=metrics,
+                drift=trend,
                 gaps=cohort["gaps"],
                 history_runs=[(r["run_id"], r["date"]) for r in rows],
                 status={
                     1: "FAIL",
                     3: "CONFIRMATION_NEEDED",
-                    0: "WARN" if any(m["warnings"] for m in metrics) else "PASS",
+                    0: "WARN"
+                    if trend["alerts"] or any(m["warnings"] for m in metrics)
+                    else "PASS",
                 }[code],
             ),
             default=float,
@@ -956,7 +1070,296 @@ def python_files():
     }
 
 
+def store_digest(root):
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path == root / ".receipt":
+            continue
+        if path.is_symlink():
+            digest.update(
+                os.fsencode(path.relative_to(root))
+                + b"\0link\0"
+                + os.fsencode(path.readlink())
+                + b"\0"
+            )
+            continue
+        if not (path.is_file() or path.is_dir()):
+            raise ValueError("invalid store entry")
+        if path.is_file():
+            digest.update(str(path.relative_to(root)).encode() + b"\0")
+            digest.update(str(path.stat().st_mode).encode() + b"\0")
+            with path.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
+
+
+def install_store(root, key, matched, install, alert, sample):
+    receipt = root / ".receipt"
+    valid = False
+    if matched:
+        try:
+            valid = (
+                key == matched
+                and not receipt.is_symlink()
+                and json.loads(receipt.read_bytes())
+                == dict(key=key, sha256=store_digest(root))
+            )
+        except (OSError, ValueError):
+            valid = False
+    if valid:
+        cached = install(True)
+        if not sample:
+            return "verified"
+    elif matched:
+        alert("restore_mismatch")
+    if root.exists():
+        shutil.rmtree(root)
+    clean = install(False)
+    receipt.write_text(json.dumps(dict(key=key, sha256=store_digest(root))))
+    if valid:
+        if clean == cached:
+            return "sampled"
+        alert("sample_mismatch")
+    return "discarded" if matched else "miss"
+
+
+def cache():
+    root = Path(os.environ["RUNNER_TEMP"]) / "addon-store"
+    key = os.environ["STORE_KEY"]
+    if not key or str(root) != os.environ["PNPM_STORE_PATH"]:
+        raise ValueError("invalid store configuration")
+
+    def install(hit):
+        if not hit:
+            for modules in (Path("node_modules"), COMPONENTS / "node_modules"):
+                if modules.exists():
+                    shutil.rmtree(modules)
+        args = ["--offline", "--frozen-store"] if hit else []
+        run(
+            "pnpm",
+            "install",
+            "--frozen-lockfile",
+            "--verify-store-integrity",
+            "--store-dir",
+            str(root),
+            *args,
+        )
+        manifests = sorted(
+            Path("node_modules/.pnpm").glob("*/node_modules/*/package.json")
+        )
+        manifests += sorted(
+            Path("node_modules/.pnpm").glob("*/node_modules/@*/*/package.json")
+        )
+        if not manifests:
+            raise ValueError("empty dependency installation")
+        return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in manifests}
+
+    def warn(reason):
+        print(
+            "::warning::"
+            + json.dumps(
+                dict(id="ci.cache_integrity", condition=reason, action="discard")
+            )
+        )
+
+    status = install_store(
+        root,
+        key,
+        os.environ["MATCHED_KEY"],
+        install,
+        warn,
+        os.environ["GITHUB_EVENT_NAME"] == "schedule",
+    )
+    print(json.dumps(dict(id="ci.cache_integrity", key=key, status=status)))
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print("integrity=" + status, file=out)
+
+
+ROUTES = ".github/ci-evidence/routes.json"
+
+
+def feedback_conditions(metrics, complete):
+    count, expected = metrics["sample_count"], metrics["expected_count"]
+    for n in (count, expected):
+        if n is not None and (type(n) is not int or n < 0):
+            raise ValueError("sample count")
+    if complete and (not count or count < 30 or count != expected):
+        raise ValueError("partial sample")
+    for key in ("p50", "p95"):
+        seconds = metrics[key + "_seconds"]
+        if seconds is None:
+            if complete:
+                raise ValueError("missing percentile")
+            breach = None
+        else:
+            breach = amount(seconds) >= 60 if key == "p50" else amount(seconds) > 120
+        if metrics[key + "_breach"] is not breach:
+            raise ValueError("inconsistent percentile")
+        if breach:
+            yield key
+
+
+def shard_skew(seconds):
+    if not isinstance(seconds, list) or len(seconds) < 2:
+        raise ValueError("missing shards")
+    times = list(map(amount, seconds))
+    if min(times) <= 0:
+        raise ValueError("invalid shard time")
+    return max(times) * len(times) > Decimal("1.5") * sum(times)
+
+
+def invalid_number(value):
+    raise ValueError("invalid JSON number")
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate key")
+    return obj
+
+
+def conditions(routes, raw, code, now):
+    doc = json.loads(
+        raw.decode("utf-8") if isinstance(raw, bytes) else raw,
+        object_pairs_hook=unique_object,
+        parse_constant=invalid_number,
+    )
+    stamp = doc["generated_at"]
+    if (
+        type(doc["schema_version"]) is not int
+        or doc["schema_version"] != 1
+        or doc["repo"] != routes["repo"]
+        or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z",
+            stamp,
+        )
+        or type(doc["complete"]) is not bool
+        or not isinstance(doc["findings"], list)
+    ):
+        raise ValueError("invalid envelope")
+    age = (now - datetime.fromisoformat(stamp[:-1] + "+00:00")).total_seconds()
+    if not 0 <= age <= 3600 * routes["max_age_hours"]:
+        raise ValueError("stale report")
+    ids = set()
+    declared = []
+    events = set()
+    failed = False
+    for row in doc["findings"]:
+        key, status, metrics, complete = (
+            row["id"],
+            row["status"],
+            row["metrics"],
+            row["complete"],
+        )
+        if (
+            not isinstance(key, str)
+            or not key.strip()
+            or key in ids
+            or status not in ("PASS", "WARN", "FAIL", "DECLARED", "UNREAD")
+            or type(complete) is not bool
+            or not isinstance(row["evidence"], str)
+            or not isinstance(metrics, dict)
+            or (status == "UNREAD" and complete)
+            or (key in routes["rules"] and doc["complete"] and not complete)
+        ):
+            raise ValueError("invalid finding")
+        ids.add(key)
+        if status == "DECLARED":
+            declared.append(key)
+        if status == "FAIL" or (status == "WARN" and key in routes["rules"]):
+            events.add((key, status))
+        failed |= status == "FAIL"
+        if key == "ci.pr_feedback":
+            events.update((key, c) for c in feedback_conditions(metrics, complete))
+        if (
+            key == "ci.shard_skew"
+            and "shard_seconds" in metrics
+            and shard_skew(metrics["shard_seconds"])
+        ):
+            events.add((key, "rebalance"))
+    if (
+        not ids.issuperset(routes["rules"])
+        or type(code) is not int
+        or code != (int(failed) if doc["complete"] else 2)
+    ):
+        raise ValueError("missing rules or inconsistent exit")
+    return events, declared
+
+
+def monitor(routes, raw, code, now, heartbeat, state, send):
+    """Caller persists one state per repository and independently supplies heartbeat."""
+    if state.setdefault("repo", routes["repo"]) != routes["repo"]:
+        raise ValueError("wrong monitor state")
+    active = set(map(tuple, state.get("active", [])))
+    pending = set(map(tuple, state.get("unsent", [])))
+    try:
+        events, state["declared"] = conditions(routes, raw, code, now)
+        if code == 2:
+            events.add(("monitor", "incomplete"))
+    except (KeyError, ValueError, TypeError, OverflowError, RecursionError):
+        events = {("monitor", "invalid")}
+        code = 2
+    if heartbeat is not True:
+        events.add(("monitor", "heartbeat"))
+        code = 2
+
+    def deliver(event):
+        key, _ = event
+        route = (
+            routes["monitor_faults"]
+            if key == "monitor"
+            else routes["rules"].get(key, routes["all_failures"])
+        )
+        try:
+            return send(route, event) is True
+        except (OSError, TimeoutError):
+            return False
+
+    pending = {e for e in sorted(pending | (events - active)) if not deliver(e)}
+    if pending:
+        fault = ("monitor", "delivery")
+        if fault not in active and not deliver(fault):
+            pending.add(fault)
+        events.add(fault)
+        code = 2
+    state["active"] = sorted(events | active if code == 2 else events)
+    state["unsent"] = sorted(pending)
+    return code
+
+
+def synthetic_monitor():
+    routes = json.loads(Path(ROUTES).read_bytes(), object_pairs_hook=unique_object)
+    state_path = Path(sys.argv[3])
+    state = json.loads(state_path.read_bytes()) if state_path.exists() else {}
+    deliveries = []
+
+    def capture(route, event):
+        deliveries.append(dict(route=route, id=event[0], condition=event[1]))
+        return True
+
+    result = monitor(
+        routes,
+        sys.stdin.buffer.read(),
+        int(sys.argv[2]),
+        datetime.now(timezone.utc),
+        os.environ.get("MONITOR_HEARTBEAT") == "ok",
+        state,
+        capture,
+    )
+    temporary = state_path.with_suffix(state_path.suffix + ".tmp")
+    temporary.write_text(json.dumps(state))
+    temporary.replace(state_path)
+    print(json.dumps(dict(exit=result, deliveries=deliveries, state=state)))
+    return result
+
+
 def main(mode):
+    if mode == "monitor":
+        return synthetic_monitor()
+    if mode == "cache":
+        return cache()
+
     if mode == "python":
         scan_sources()
         python_tests()
