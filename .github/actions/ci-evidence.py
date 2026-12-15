@@ -188,7 +188,18 @@ def workflow_limits():
                 """
       puts JSON.generate(ARGV.to_h do |file|
         jobs = YAML.safe_load_file(file, aliases: true).fetch('jobs')
-        [file, jobs.reject { |_, job| job.key?('uses') && !job.key?('runs-on') && !job.key?('steps') }.transform_values { |job| job['timeout-minutes'] }]
+        limits = jobs.each_with_object({}) do |(name, job), result|
+          if job.key?('uses') && !job.key?('runs-on') && !job.key?('steps')
+            source = job['uses']
+            if source.is_a?(String) && source.start_with?('./.github/workflows/')
+              result[name] = source.delete_prefix('./')
+            end
+          else
+            timeout = job['timeout-minutes']
+            result[name] = timeout.is_a?(Integer) ? timeout : nil
+          end
+        end
+        [file, limits]
       end)
     """,
                 *paths,
@@ -206,6 +217,16 @@ def validate_limits(workflows):
     seen = set()
     for path, jobs in workflows.items():
         for job, limit in jobs.items():
+            if isinstance(limit, str):
+                # Local calls inherit the largest timeout in the called workflow.
+                if job not in timings["jobs"]:
+                    continue
+                called = workflows.get(limit, {})
+                if not called or any(
+                    type(value) is not int for value in called.values()
+                ):
+                    raise ValueError(f"{job}: unresolved workflow limits")
+                limit = max(called.values())
             sample = timings["jobs"].get(job)
             check_limit(job, limit, sample, today)
             if sample.get("workflow", timings["workflow"]) != path or job in seen:
