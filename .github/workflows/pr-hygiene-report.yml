@@ -1,0 +1,19 @@
+name: PR hygiene report
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasalx-run-pr-hygiene-report-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  report:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: OpsTechs3-Platform/ci-workflows/.github/workflows/pr-hygiene-report.yml@0c415b795f020aa7d1a088e6be3324c66766b3fb

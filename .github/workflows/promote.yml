@@ -1,0 +1,17 @@
+name: Promote waiting drafts
+
+on:
+  pull_request:
+    types: [closed, converted_to_draft]
+  schedule:
+    - cron: "*/15 * * * *"
+
+permissions: {}
+
+jobs:
+  promote:
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: write
+    uses: OpsTechs3-Platform/ci-workflows/.github/workflows/promote.yml@0c415b795f020aa7d1a088e6be3324c66766b3fb

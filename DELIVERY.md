@@ -1,6 +1,6 @@
 # WasalX Zammad add-on delivery
 
-Follows engineering standard r60.
+Follows engineering standard r62.
 
 WasalX Delivery owns the add-on merge gate, CI and rollback. The platform owns deployment and release. Follow the [shared WasalX delivery rules](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md).
 
@@ -17,6 +17,16 @@ A reviewer lists every finding at once, separating `P0-Blocker` from non-blockin
 Step 6 removed the `merge_queue` and `code_scanning` rules from ruleset `27442206`, leaving `ci-gate` as the sole required PR status check. [Three-tier migration #1134](https://github.com/WasalX/wasalx-platform/issues/1134)
 
 The `checks` job exercises the checked-in verifier through the gate step using fixture responses for pull requests. It compares the add-on verifier's Python syntax tree with the platform copy at the commit pinned in the [CI workflow](.github/workflows/ci.yml). Formatting differences pass. Update the verifier and pin together in a reviewed PR when platform logic changes.
+
+## PR labels and lanes
+
+The [PR policy](.github/PR-POLICY.md) explains the pinned reusable workflows, [lane mappings](.github/ci-settings.json) and staged [ledger binding](.github/lane-state.json). Keep native pull request CI enabled throughout rollout. Lane enforcement starts only after activation.
+
+- [Sync preset labels](.github/workflows/label-sync.yml) updates repository labels from the shared catalog daily or on dispatch without deleting extra labels.
+- [PR hygiene report](.github/workflows/pr-hygiene-report.yml) reports label drift on pull requests with read-only access.
+- [PR hygiene](.github/workflows/pr-hygiene.yml) marks confirmed merge conflicts on main pushes and hourly.
+- [Reconcile PR lanes](.github/workflows/lane-writer.yml) runs on main pushes, hourly and on manual migration dispatches.
+- [Promote waiting drafts](.github/workflows/promote.yml) checks for open slots on PR closure, conversion to draft and every 15 minutes.
 
 ## CI/CD tiers
 
@@ -57,13 +67,13 @@ The PR run requires an allowed opener in the `checks` job. The repository Action
 
 ## CI caching and concurrency
 
-Both workflows use the same [Node and pnpm setup](.github/actions/ci-pnpm/action.yml) and restore the pnpm store before a frozen install. The [CI workflow](.github/workflows/ci.yml) caches `actionlint`, the pnpm store, source hooks, and pinned platform test contracts with main-only writes and PR read-only restores (skipping network downloads on cache hit), and overlaps `apt-get install -y ruby ruby-minitest` in the background during `ci-pnpm` restore. A newer CI run supersedes an older run on the same PR. Main CI, scheduled and dispatch runs each have their own group.
+CI and the Tier 2 fast guard use the same [Node and pnpm setup](.github/actions/ci-pnpm/action.yml) and restore the pnpm store before a frozen install. The [CI workflow](.github/workflows/ci.yml) caches `actionlint`, the pnpm store, source hooks, and pinned platform test contracts with main-only writes and PR read-only restores (skipping network downloads on cache hit), and overlaps `apt-get install -y ruby ruby-minitest` in the background during `ci-pnpm` restore. A newer CI run supersedes an older run on the same PR. Main CI, scheduled and dispatch runs each have their own group.
 
 The PR checks summary identifies exact `actionlint`, pnpm store, and source-hook cache hits, pnpm fallback hits, and misses. Measure the greater-than-95% target against completed lookups for each applicable cache. Count restored fallback keys separately from exact hits.
 
 Add-on jobs wait in GitHub Actions' hosted-runner queue. GitHub's account concurrency limit controls how many jobs run at once. [Runner capacity decision #952](https://github.com/WasalX/wasalx-platform/issues/952#issuecomment-7373015044)
 
-The refreshed [job timing sample](.github/ci-timings.json) records first-attempt active job durations for `ci.yml`, `codeql.yml`, `code-scanning-gate`, and `main-fast.yml`. Every job sets `timeout-minutes` to `max(3 min, ceil(p95 * 1.5))`, eliminating under-floor `2m` limits and over-cap `ci-gate` limits.
+The refreshed [job timing sample](.github/ci-timings.json) records first-attempt active job durations for `ci.yml`, `codeql.yml`, `code-scanning-gate`, and `main-fast.yml`. Each locally defined runner job sets `timeout-minutes` to `max(3 min, ceil(p95 * 1.5))`, eliminating under-floor `2m` limits and over-cap `ci-gate` limits.
 
 ## Deviations
 

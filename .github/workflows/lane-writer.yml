@@ -1,0 +1,31 @@
+name: Reconcile PR lanes
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      migration:
+        type: choice
+        required: true
+        default: dry-run
+        options: [dry-run, apply, activate]
+      rollout_pr:
+        type: number
+        default: 0
+  schedule:
+    - cron: "37 * * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: write
+    uses: OpsTechs3-Platform/ci-workflows/.github/workflows/lane-writer.yml@0c415b795f020aa7d1a088e6be3324c66766b3fb
+    with:
+      migration: ${{ inputs.migration || 'dry-run' }}
+      rollout_pr: ${{ fromJSON(inputs.rollout_pr || 0) }}

@@ -65,6 +65,8 @@ function packageRubyTests(source: string) {
 }
 
 type Workflow = {
+  on: Record<string, { branches?: string[]; types?: string[] }>
+  permissions: Record<string, string>
   concurrency?: unknown
   jobs: Record<
     string,
@@ -108,7 +110,12 @@ function readWorkflows(): Record<string, Workflow> {
         '-rjson',
         '-ryaml',
         '-e',
-        'puts JSON.generate(ARGV.to_h { |file| [File.basename(file), YAML.safe_load_file(file, aliases: true)] })',
+        // Psych reads an unquoted "on" key as boolean true.
+        `puts JSON.generate(ARGV.to_h do |file|
+          workflow = YAML.safe_load_file(file, aliases: true)
+          workflow['on'] = workflow.delete(true) if workflow.key?(true)
+          [File.basename(file), workflow]
+        end)`,
         ...workflows,
       ],
       { cwd: repository, encoding: 'utf8', windowsHide: true },
@@ -280,6 +287,93 @@ test('Tier 2 builds, typechecks and tests sidebar integration on every main push
   )
 })
 
+const policyPin = '0c415b795f020aa7d1a088e6be3324c66766b3fb'
+const readOnly = { contents: 'read' }
+const writePR = { ...readOnly, 'pull-requests': 'write' }
+const writeLanes = { ...writePR, actions: 'write' }
+const policyCallers = [
+  [
+    'label-sync.yml',
+    'sync',
+    ['schedule', 'workflow_dispatch'],
+    { ...readOnly, issues: 'write' },
+  ],
+  [
+    'lane-writer.yml',
+    'reconcile',
+    ['push', 'schedule', 'workflow_dispatch'],
+    writeLanes,
+  ],
+  [
+    'pr-hygiene-report.yml',
+    'report',
+    ['pull_request'],
+    { ...readOnly, 'pull-requests': 'read' },
+  ],
+  ['pr-hygiene.yml', 'hygiene', ['push', 'schedule'], writePR],
+  ['promote.yml', 'promote', ['pull_request', 'schedule'], writeLanes],
+] as const
+
+test('shared policy callers pin the matching workflow and scope writes to the expected events', () => {
+  const workflows = readWorkflows()
+  for (const [file, workflow] of Object.entries(workflows)) {
+    assert(!Object.hasOwn(workflow.on, 'pull_request_target'), file)
+  }
+  for (const [file, id, events, permissions] of policyCallers) {
+    const workflow = workflows[file]
+    assert.ok(workflow, file)
+    assert.deepEqual(Object.keys(workflow.on).sort(), events, file)
+    if (Object.hasOwn(workflow.on, 'push'))
+      assert.deepEqual(workflow.on.push?.branches, ['main'], file)
+    assert.deepEqual(
+      workflow.permissions,
+      id === 'promote' ? {} : readOnly,
+      file,
+    )
+    assert.deepEqual(Object.keys(workflow.jobs), [id], file)
+    const job = workflow.jobs[id]
+    assert.equal(
+      job.uses,
+      `OpsTechs3-Platform/ci-workflows/.github/workflows/${file}@${policyPin}`,
+      file,
+    )
+    assert.deepEqual(job.permissions, permissions, file)
+    assert(!Object.hasOwn(job, 'secrets'), file)
+  }
+  assert.deepEqual(workflows['promote.yml'].on.pull_request.types, [
+    'closed',
+    'converted_to_draft',
+  ])
+})
+
+test('lane settings retain native PR CI and start with an unbound ledger', () => {
+  const settings = JSON.parse(read('.github/ci-settings.json'))
+  assert.equal(settings.pr_workflow, 'ci.yml')
+  assert.equal(settings.dispatch_pr_workflow, false)
+  assert.equal(settings.lane_cap, 3)
+  assert.deepEqual(
+    Object.keys(settings.lane_paths).sort(),
+    [...settings.lanes].sort(),
+  )
+  for (const lane of settings.lanes) {
+    const paths = settings.lane_paths[lane]
+    assert.ok(Array.isArray(paths) && paths.length > 0, lane)
+    for (const path of paths)
+      assert.ok(typeof path === 'string' && path.trim(), lane)
+  }
+  assert.deepEqual(settings.lane_paths['lane:backend'], ['*'])
+  assert.ok(
+    settings.lane_paths['lane:frontend'].includes(
+      'zammad-package/app/frontend/*',
+    ),
+  )
+  assert.ok(settings.lane_paths['lane:ci'].includes('.github/workflows/*'))
+  assert.deepEqual(JSON.parse(read('.github/lane-state.json')), {
+    comment_id: null,
+  })
+  assert.throws(() => read('.github/labels.json'), { code: 'ENOENT' })
+})
+
 test('workflow concurrency supersedes runs of the same PR and older Tier 2 main runs', () => {
   const { 'main-fast.yml': fastGuard, ...workflows } = readWorkflows()
   assert.deepEqual(fastGuard.concurrency, {
@@ -288,6 +382,21 @@ test('workflow concurrency supersedes runs of the same PR and older Tier 2 main 
   })
 
   for (const [file, workflow] of Object.entries(workflows)) {
+    if (policyCallers.some(([caller]) => file === caller)) {
+      // The reusable writers serialize their own work.
+      assert.deepEqual(
+        workflow.concurrency,
+        file === 'pr-hygiene-report.yml'
+          ? {
+              group:
+                'wasalx-run-pr-hygiene-report-pr-${{ github.event.pull_request.number }}',
+              'cancel-in-progress': true,
+            }
+          : undefined,
+        file,
+      )
+      continue
+    }
     const name = file.replace(/\.ya?ml$/u, '')
     assert.deepEqual(
       workflow.concurrency,
