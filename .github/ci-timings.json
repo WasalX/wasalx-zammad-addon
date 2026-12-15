@@ -74,6 +74,20 @@
       "p50_seconds": 28,
       "p95_minutes": 0.55
     },
+    "codeql": {
+      "measured_at": "2026-12-15",
+      "runs": 10,
+      "first_run": 49515296406,
+      "last_run": 49620399279,
+      "run_attempt": 1,
+      "p95_minutes": 1.5833333333333333,
+      "p95_seconds_by_language": {
+        "ruby": 95,
+        "javascript-typescript": 84,
+        "actions": 56,
+        "python": 54
+      }
+    },
     "analyze": {
       "measured_at": "2026-12-14",
       "workflow": ".github/workflows/codeql.yml",
