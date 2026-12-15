@@ -186,6 +186,12 @@ test('Tier 3 checks open scanning alerts after CodeQL succeeds', () => {
   )
 })
 
+test('CI refreshes the PR gate when labels are added or removed', () => {
+  const { types } = readWorkflows()['ci.yml'].on.pull_request
+  assert.ok(types?.includes('labeled'))
+  assert.ok(types?.includes('unlabeled'))
+})
+
 test('the full suite uses the PR gate workflow on an unconditional daily schedule', () => {
   const ciTriggers = read('.github/workflows/ci.yml').split('permissions:')[0]
   const callee = read('.github/workflows/codeql.yml').split('permissions:')[0]
