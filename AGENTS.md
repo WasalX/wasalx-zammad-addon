@@ -17,7 +17,7 @@
 
 Critical changes require one independent review under the [delivery merge rules](DELIVERY.md#branching-and-merging) and [platform merge rules](https://github.com/WasalX/wasalx-platform/blob/main/DELIVERY.md#branching-and-merging). [.github/critical-paths.json](.github/critical-paths.json) is the single source mapping the six critical classes to files: production configuration and deploys; secrets and credentials; real people's or customer data (migrations, deletion, retention, permissions, audit logs, and server-side API or outbound exposure — the server is the exposure boundary); making anything public; production hosts, VMs, and outside-access rules; and repo settings, branch protection, and release gates (workflows, required checks, non-dependency `package.json` changes, and deleting, skipping, or weakening tests). Review is also required for unlisted changes in a critical class.
 
-Changes outside the six critical classes merge on green required CI without review, including docs, UI, formatter and linter configuration, added or changed tests that preserve coverage, routine dependency and lockfile updates, and refactors.
+Changes outside the six critical classes merge on green required CI without review, including docs, UI, added or changed tests that preserve coverage, routine dependency and lockfile updates, and refactors.
 
 ## Build and checks
 

@@ -282,7 +282,7 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       'historical-source/0.5.36/config/routes/wasalx.rb',
       [],
     ],
-    ['workspace change without a GO', 'pnpm-workspace.yaml', []],
+    ['workspace change without a GO', 'pnpm-workspace.yaml', [], missing],
     ['Zammad compatibility pin without a GO', 'zammad-upstream.json', []],
     [
       'Zammad accessibility fixture without a GO',
@@ -296,8 +296,8 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       'tests/zammad-sidebar-component/package.json',
       [],
     ],
-    ['Prettier config change without a GO', '.prettierrc.json', []],
-    ['Stylelint config change without a GO', '.stylelintrc.json', []],
+    ['Prettier config change without a GO', '.prettierrc.json', [], missing],
+    ['Stylelint config change without a GO', '.stylelintrc.json', [], missing],
     [
       'base policy directory read recovers after one timeout',
       packageSource,
