@@ -1477,7 +1477,7 @@ for (const file of [
   'portal-upload-expiry-test.rb',
   'zammad-mailbox-storage-contract.rb',
   'zammad-mailbox-initializer-contract.rb',
-  'zammad-client-conflict-code-test.rb',
+  'zammad-client-conflict-code-contract.rb',
 ]) {
   test(`executable portal contract: ${file}`, () => {
     const result = spawnSync('ruby', [path.join(workspace, 'tests', file)], {

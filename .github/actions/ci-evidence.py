@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -82,10 +83,18 @@ REPOSITORY_TESTS = {
     "tests/pr-size.test.mjs",
     "tests/zammad-package.test.ts",
 }
-RUBY_UNITS = {
-    "tests/portal-delegation-test.rb",
-    "tests/portal-mail-delivery-contract.rb",
-}
+# The standalone TLS script is owned by the protected base selector.
+TLS_SCRIPT = "tests/zammad-redis-tls.test.rb"
+
+
+def ruby_unit(file):
+    if file.endswith("-test.rb"):
+        return True
+    if file.endswith(("-contract.rb", "-native.rb")) or file == TLS_SCRIPT:
+        return False
+    raise ValueError(f"{file}: unclassified Ruby test")
+
+
 WAIT = re.compile(
     r"\b(?:setTimeout|waitForTimeout)\b|\b(?:sleep|usleep|nanosleep)\s*\(|\bsleep\s+[$\w.]|\bAtomics\.wait\("
 )
@@ -109,7 +118,7 @@ def check_fixture(file, source, unit):
         raise ValueError(f"{file}: fixed wait")
     if file.endswith(".rb") and unit:
         if re.search(
-            r"\b(?:Time\.now|Date\.today|File\.|IO\.|Dir\.|Process\.|TCPSocket|TCPServer|Net::HTTP|SQLite3|Selenium|Playwright|PG\.)",
+            r"`|\b(?:Time\.now|DateTime\.now|Date\.today|(?:YAML|JSON)\.load_file|FileUtils|Tempfile|Open3|Socket\.|(?:open|fork|system|spawn|exec)\b|File\.|IO\.|Dir\.|Process\.|TCPSocket|TCPServer|Net::HTTP|SQLite3|Selenium|Playwright|PG\.)",
             source,
         ):
             raise ValueError(f"{file}: unit isolation")
@@ -141,7 +150,9 @@ def scan_sources():
             and file not in REPOSITORY_TESTS
             and path not in {COMPONENTS / "vitest.config.ts", COMPONENTS / "setup.ts"}
         )
-        check_fixture(file, path.read_text(), unit or file in RUBY_UNITS)
+        check_fixture(
+            file, path.read_text(), ruby_unit(file) if file.endswith(".rb") else unit
+        )
 
 
 def check_limit(job, limit, sample, today):
@@ -158,9 +169,9 @@ def check_limit(job, limit, sample, today):
 
 def workflow_limits():
     # Reuse the ownership suite's Psych parser on checks, where Ruby is installed.
-    paths = [
-        ".github/workflows/" + name + ".yml" for name in ("ci", "main-fast", "codeql")
-    ]
+    paths = git(
+        "ls-files", ":(glob).github/workflows/*.yml", ":(glob).github/workflows/*.yaml"
+    ).splitlines()
     return json.loads(
         subprocess.check_output(
             [
@@ -171,7 +182,7 @@ def workflow_limits():
                 """
       puts JSON.generate(ARGV.to_h do |file|
         jobs = YAML.safe_load_file(file, aliases: true).fetch('jobs')
-        [file, jobs.reject { |_, job| job.key?('uses') }.transform_values { |job| job['timeout-minutes'] }]
+        [file, jobs.reject { |_, job| job.key?('uses') && !job.key?('runs-on') && !job.key?('steps') }.transform_values { |job| job['timeout-minutes'] }]
       end)
     """,
                 *paths,
@@ -288,19 +299,23 @@ if File.basename($0).end_with?('.rb') && File.dirname(File.expand_path($0)) == F
       emit("#{result.class_name}##{result.name}", result.passed? && !result.skipped? ? 'passed' : 'incomplete')
     end
   end
-  if ENV['UNIT_CONTRACT'] == '1'
+  if file.end_with?('-test.rb')
     # Loaded before the entry file. Leave runner and stdlib module loading intact.
     roots = %w[tests zammad-package].map { |path| File.expand_path(path) + '/' }
     TracePoint.new(:call, :c_call) do |call|
-      next unless File.expand_path(call.path).start_with?(*roots)
+      method = call.method_id
+      next if %i[require require_relative load].include?(method)
       receiver = call.self
+      name = (receiver.is_a?(Module) ? receiver.name : receiver.class.name).to_s
       io = [File, IO, Dir, Process].include?(receiver) ||
-           (receiver.is_a?(IO) && %i[read readlines gets write sysread syswrite].include?(call.method_id))
-      clock = (receiver == Time && %i[now new].include?(call.method_id)) ||
-              (defined?(Date) && receiver == Date && call.method_id == :today)
-      if io || clock || %i[sleep system spawn exec connect listen bind tcp udp].include?(call.method_id) ||
-         (receiver.is_a?(Module) ? receiver.name.to_s : receiver.class.name.to_s).match?(/\A(?:TCPServer|TCPSocket|Socket|UDPSocket|PG|SQLite3|Selenium|Playwright)\b/)
-        raise "Unit isolation: #{file} #{call.method_id}"
+           (receiver.is_a?(IO) && %i[read readlines gets write sysread syswrite].include?(method))
+      clock = (receiver.equal?(Time) && %i[now new].include?(method)) ||
+              (name == 'Date' && method == :today) || (name == 'DateTime' && method == :now)
+      next unless io || clock || %i[` open fork sleep system spawn exec connect listen bind tcp udp].include?(method) ||
+                  name.match?(/\A(?:FileUtils|Tempfile|Open3|Net::HTTP|TCPServer|TCPSocket|Socket|UDPSocket|PG|SQLite3|Selenium|Playwright)\b/)
+      frames = caller_locations.take_while { |frame| !%w[require require_relative load].include?(frame.base_label) }
+      if frames.any? { |frame| File.expand_path(frame.absolute_path || frame.path).start_with?(*roots) }
+        raise "Unit isolation: #{file} #{method}"
       end
     end.enable
   end
@@ -340,14 +355,26 @@ def runner_limit():
     return job, math.ceil(p95 * 60 * 1.5)
 
 
+# Allow the inner watchdog to flush the failing test ID before group cleanup.
+DIAGNOSTIC_GRACE = 5
+
+
 def run(*args, diagnostic=None, **kwargs):
     job, limit = runner_limit()
-    try:
-        subprocess.run(args, check=True, timeout=limit, **kwargs)
-    except subprocess.TimeoutExpired as exc:
-        raise TimeoutError(
-            f"{job}: hang after {exc.timeout}s in {diagnostic or args[-1]}"
-        ) from exc
+    with subprocess.Popen(args, start_new_session=True, **kwargs) as process:
+        try:
+            process.wait(timeout=limit + DIAGNOSTIC_GRACE)
+        except subprocess.TimeoutExpired as exc:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise TimeoutError(
+                f"{job}: hang after {exc.timeout}s in {diagnostic or args[-1]}"
+            ) from exc
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, args)
 
 
 # Loaded before the unit entry point, including imports made by fixtures.
@@ -468,7 +495,7 @@ def collect(legs, directory, wall=None):
                 )
                 continue
             elif leg == "ruby":
-                script = file.endswith("redis-tls.test.rb")
+                script = file == TLS_SCRIPT
                 if script:
                     with path.open("a") as stream:
                         print(
@@ -477,7 +504,7 @@ def collect(legs, directory, wall=None):
                 run(
                     "ruby",
                     file,
-                    env={**env, "UNIT_CONTRACT": "1" if file in RUBY_UNITS else "0"},
+                    env=env,
                 )
                 if script:
                     with path.open("a") as stream:
@@ -669,6 +696,23 @@ def python_tests():
     print("Python file seconds", json.dumps(wall))
 
 
+def decode(encoded):
+    raw = base64.b64decode(encoded, validate=True)
+    decoded = zlib.decompressobj()
+    data = decoded.decompress(raw, 500000)
+    if not decoded.eof or decoded.unused_data:
+        raise ValueError("Invalid or oversized evidence")
+    return json.loads(data)
+
+
+def compare_reports(base, candidate, context, legs):
+    verify(candidate, context, legs)
+    for leg in legs:
+        for key in ("ids", "results"):
+            if sorted(base["legs"][leg][key]) != sorted(candidate["legs"][leg][key]):
+                raise ValueError(f"{leg}: candidate {key} differ from base")
+
+
 def main(mode):
     if mode == "python":
         scan_sources()
@@ -743,16 +787,16 @@ def main(mode):
     if mode not in ("gate", "shadow"):
         raise ValueError("Unknown evidence mode")
     screen(event, payload)
-    raw = base64.b64decode(os.environ["REPORTS"], validate=True)
-    decoded = zlib.decompressobj()
-    data = decoded.decompress(raw, 500000)
-    if not decoded.eof or decoded.unused_data:
-        raise ValueError("Invalid or oversized evidence")
-    record = json.loads(data)
+    record = decode(os.environ["REPORTS"])
     verify(record, context, legs)
     scan_sources()
     if mode == "shadow":
-        validate_limits(workflow_limits())
+        candidate = decode(os.environ["CANDIDATE"])
+        compare_reports(record, candidate, context, legs)
+        if candidate["limits"] != workflow_limits():
+            raise ValueError("Candidate workflow limits differ from checkout")
+        validate_limits(candidate["limits"])
+        check_wall(candidate["wall"], legs)
     else:
         validate_limits(record["limits"])
         check_wall(record["wall"], legs)

@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       reports: ${{ steps.evidence.outputs.reports }}
+      candidate: ${{ steps.candidate.outputs.reports }}
       base-plan: ${{ steps.suites.outputs.package }},${{ steps.suites.outputs.ruby }},${{ steps.suites.outputs.components }}
       shadow-plan: ${{ steps.shadow.outputs.package }},${{ steps.shadow.outputs.ruby }},${{ steps.shadow.outputs.components }}
     steps:
@@ -143,8 +144,6 @@ jobs:
         name: Set up pnpm dependencies
         id: pnpm-cache
         uses: ./.github/actions/ci-pnpm
-      - name: Test CI evidence, selection and pull request format
-        run: python3 -I -B .github/actions/ci-evidence.py python
       - name: Check source copyright headers
         run: node scripts/check-copyright-headers.mjs
       - &install-ruby
@@ -165,6 +164,8 @@ jobs:
           fi
           version=$(ruby -e 'print RUBY_VERSION')
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Test CI evidence, selection and pull request format
+        run: python3 -I -B .github/actions/ci-evidence.py python
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
         with:
@@ -295,8 +296,16 @@ jobs:
         env:
           WASALX_TEST_NATIVE_ROOT: ${{ runner.temp }}/native
         run: python3 -I -B "$RUNNER_TEMP/ci-evidence.py" run
-      - name: Shadow candidate evidence and privacy rules
+      - name: Collect candidate runner evidence on the same checkout
+        if: github.event_name == 'pull_request'
+        id: candidate
         env:
+          WASALX_TEST_NATIVE_ROOT: ${{ runner.temp }}/native
+        run: python3 -I -B .github/actions/ci-evidence.py run
+      - name: Shadow candidate evidence and privacy rules
+        if: github.event_name == 'pull_request'
+        env:
+          CANDIDATE: ${{ steps.candidate.outputs.reports }}
           REPORTS: ${{ steps.evidence.outputs.reports }}
         run: python3 -I -B .github/actions/ci-evidence.py shadow
       - run: pnpm --filter @wasalx/zammad-frontend-test --fail-if-no-match run typecheck
@@ -406,6 +415,12 @@ jobs:
           REPORTS: ${{ needs.checks.outputs.reports }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -I -B "$RUNNER_TEMP/ci-evidence.py" gate
+      - name: Shadow the candidate gate with its own evidence
+        if: github.event_name == 'pull_request'
+        env:
+          REPORTS: ${{ needs.checks.outputs.candidate }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B .github/actions/ci-evidence.py gate
       - name: Require the critical-path review verdict
         if: github.event_name == 'pull_request'
         shell: bash

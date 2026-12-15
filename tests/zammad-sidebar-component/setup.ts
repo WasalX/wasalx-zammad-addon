@@ -14,7 +14,10 @@ Object.defineProperty(globalThis.crypto, 'randomUUID', {
 
 const epoch = Date.UTC(2026, 0, 1)
 export function resetClock() {
-  vi.useRealTimers()
+  vi.useFakeTimers({
+    toFake: ['Date', 'performance', 'setInterval', 'clearInterval'],
+  })
+  vi.clearAllTimers()
   vi.setSystemTime(epoch)
 }
 resetClock()

@@ -259,6 +259,38 @@ test('Tier 1 selects suites after checkout and retains full qualification', () =
     run('ci-evidence.py shadow')?.env?.REPORTS,
     '${{ steps.evidence.outputs.reports }}',
   )
+  const candidate = steps.find((step) => step.id === 'candidate')
+  assert.equal(
+    candidate?.run,
+    'python3 -I -B .github/actions/ci-evidence.py run',
+  )
+  assert.equal(
+    candidate?.env?.WASALX_TEST_NATIVE_ROOT,
+    evidence.env?.WASALX_TEST_NATIVE_ROOT,
+  )
+  assert.equal(
+    checks.outputs?.candidate,
+    '${{ steps.candidate.outputs.reports }}',
+  )
+  assert.equal(
+    run('ci-evidence.py shadow')?.env?.CANDIDATE,
+    checks.outputs.candidate,
+  )
+  const gateSteps = readWorkflows()['ci.yml'].jobs['ci-gate'].steps!
+  const shadowGate = gateSteps.findIndex((step) =>
+    step.run?.endsWith('ci-evidence.py gate'),
+  )
+  assert.ok(
+    shadowGate >= 0 &&
+      shadowGate <
+        gateSteps.findIndex(
+          (step) => step.name === 'Require the critical-path review verdict',
+        ),
+  )
+  assert.equal(
+    gateSteps[shadowGate].env?.REPORTS,
+    '${{ needs.checks.outputs.candidate }}',
+  )
   const gate = readWorkflows()['ci.yml'].jobs['ci-gate'].steps?.find((step) =>
     step.run?.endsWith('ci-evidence.py" gate'),
   )
@@ -429,6 +461,13 @@ test('workflow concurrency supersedes runs of the same PR and older Tier 2 main 
   })
 
   for (const [file, workflow] of Object.entries(workflows)) {
+    if (file === 'promote.yml') {
+      assert.deepEqual(workflow.concurrency, {
+        group: '${{ github.workflow }}-${{ github.run_id }}',
+        'cancel-in-progress': false,
+      })
+      continue
+    }
     if (policyCallers.some(([caller]) => file === caller)) {
       // The reusable writers serialize their own work.
       assert.deepEqual(
