@@ -21,6 +21,9 @@ jobs:
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    outputs:
+      base-plan: ${{ steps.suites.outputs.package }},${{ steps.suites.outputs.ruby }},${{ steps.suites.outputs.components }}
+      shadow-plan: ${{ steps.shadow.outputs.package }},${{ steps.shadow.outputs.ruby }},${{ steps.shadow.outputs.components }}
     steps:
       - name: Require an allowed pull request opener
         if: github.event_name == 'pull_request'
@@ -40,6 +43,15 @@ jobs:
       - name: Select affected test suites
         if: github.event_name == 'pull_request'
         id: suites
+        env:
+          REVIEW_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          [[ "$REVIEW_BASE" =~ ^[0-9a-f]{40}$ ]]
+          git show "$REVIEW_BASE:.github/actions/ci-selection.py" > "$RUNNER_TEMP/base-selection.py"
+          python3 -I -B "$RUNNER_TEMP/base-selection.py"
+      - name: Shadow the proposed selector
+        if: github.event_name == 'pull_request'
+        id: shadow
         run: python3 -I -B .github/actions/ci-selection.py
       - name: Check pull request title and body
         if: github.event_name == 'pull_request'
@@ -353,6 +365,17 @@ jobs:
           esac
           echo "Unexpected CI results for $EVENT: checks=$CHECKS, pr-checks=$PR_CHECKS, dependency-review=$DEPENDENCY_REVIEW, codeql=$CODEQL, code-scanning-gate=$CODE_SCANNING_GATE" >&2
           exit 1
+      - name: Compare suite decisions
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_PLAN: ${{ needs.checks.outputs.base-plan }}
+          SHADOW_PLAN: ${{ needs.checks.outputs.shadow-plan }}
+        run: |
+          if ! [[ "$BASE_PLAN" =~ ^(true|false),(true|false),(true|false)$ && "$BASE_PLAN" == "$SHADOW_PLAN" ]]; then
+            echo '::error::Missing, invalid or divergent package, Ruby and component selections.'
+            exit 1
+          fi
       - name: Require the critical-path review verdict
         if: github.event_name == 'pull_request'
         shell: bash
@@ -392,20 +415,27 @@ jobs:
                 (.type + ":" + .name)] | sort | join(" ")'
           }
           expected='file:critical-paths.json file:critical-review.py'
-          base_files=$(review_files "$REVIEW_BASE")
-          if [[ -z "$base_files" ]]; then
-            # Verify the slim runner before the first installation makes the verifier active.
-            python3 --version
-            candidate_files=$(review_files "$GITHUB_SHA")
-            test "$candidate_files" = "$expected"
-            echo 'Critical-path policy installation requires manual workflow review.'
-          else
-            test "$base_files" = "$expected"
-            script="$RUNNER_TEMP/critical-review.py"
-            timeout --kill-after=1s 20s gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$GITHUB_REPOSITORY/contents/.github/critical-review.py?ref=$REVIEW_BASE" > "$script"
-            python3 -I -B "$script"
+          test "$(review_files "$REVIEW_BASE")" = "$expected"
+          if [[ "$(review_files "$GITHUB_SHA")" != "$expected" ]]; then
+            echo 'Candidate policy or verifier missing.' >&2
+            exit 1
           fi
+          script="$RUNNER_TEMP/critical-review.py"
+          timeout --kill-after=1s 20s gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/.github/critical-review.py?ref=$REVIEW_BASE" > "$script"
+          # Parse both configurations as data with the same trusted verifier.
+          python3 -I -B - "$script" <<'PY'
+          import os, runpy, sys
+
+          load = runpy.run_path(sys.argv[1])["load_policy"]
+          repo = "repos/" + os.environ["GITHUB_REPOSITORY"]
+          reviewers, paths = load(repo, os.environ["REVIEW_BASE"])
+          proposed, shadow = load(repo, os.environ["GITHUB_SHA"])
+          if reviewers != proposed or not set(paths).issubset(shadow):
+              sys.exit("Candidate policy changed reviewers or removed protected patterns.")
+          print("Candidate policy preserves the base protections.")
+          PY
+          python3 -I -B "$script"
 
   codeql:
     if: >-
