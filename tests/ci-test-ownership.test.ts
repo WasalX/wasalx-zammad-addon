@@ -297,7 +297,7 @@ test('CodeQL scans four languages within its measured budget', () => {
     'python',
   ])
   const timings = JSON.parse(read('.github/ci-timings.json'))
-  const { codeql } = timings.jobs
+  const { analyze: codeql } = timings.jobs
   assert.equal(timings.workflow, '.github/workflows/ci.yml')
   assert.equal(codeql.workflow, '.github/workflows/codeql.yml')
   const seconds: Record<string, number> = codeql.p95_seconds_by_language
@@ -794,7 +794,8 @@ function ciOwnedTests() {
   const owned: string[] = []
   if (
     steps.some(
-      ({ run }) => run === 'python3 -I -B -m unittest discover -s tests -v',
+      ({ run }) =>
+        run === 'python3 -I -B .github/actions/ci-evidence.py python',
     )
   ) {
     for (const file of tracked(repository, 'tests/test*.py')) {

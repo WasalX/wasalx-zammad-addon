@@ -4,6 +4,8 @@
 
 import base64
 from collections import Counter
+from datetime import date, datetime, timezone
+import time
 import json
 import math
 import os
@@ -71,6 +73,139 @@ def check_source(source):
         raise ValueError("Focused or disabled test")
 
 
+# These suites exercise repository contents and subprocesses as their contract.
+# New Node test files are isolated by default.
+REPOSITORY_TESTS = {
+    "tests/ci-critical-review.test.ts",
+    "tests/ci-pr-opener.test.ts",
+    "tests/ci-test-ownership.test.ts",
+    "tests/pr-size.test.mjs",
+    "tests/zammad-package.test.ts",
+}
+RUBY_UNITS = {
+    "tests/portal-delegation-test.rb",
+    "tests/portal-mail-delivery-contract.rb",
+}
+WAIT = re.compile(
+    r"\b(?:setTimeout|waitForTimeout)\b|\b(?:sleep|usleep|nanosleep)\s*\(|\bsleep\s+[$\w.]|\bAtomics\.wait\("
+)
+UNIT = re.compile(
+    r"""['"](?:node:)?(?:fs|module|process|http[s2]?|net|tls|dns|dgram|timers|worker_threads|child_process|sqlite|pg|mysql2|playwright|puppeteer|undici|@playwright/test)(?:/|['"])"""
+    r"|\b(?:fetch|Date\.now|performance\.now|process\.(?:hrtime|getBuiltinModule)|XMLHttpRequest|WebSocket|createServer|indexedDB\.open)\s*\("
+    r"|\bnew Date\s*\(\s*\)"
+    r"|\bvi\.(?:useRealTimers|getRealSystemTime)\s*\("
+)
+
+
+def check_fixture(file, source, unit):
+    # A bounded condition poll yields between observations, never as proof of readiness.
+    if file.endswith("-native.rb"):
+        source = re.sub(
+            r"(Timeout\.timeout\(\d+\) do\s+loop do\s+[^\n]+\n\s+break if [^\n]+\n\s+)sleep 0\.\d+(?=\s+end\s+end)",
+            r"\1",
+            source,
+        )
+    if WAIT.search(source):
+        raise ValueError(f"{file}: fixed wait")
+    if file.endswith(".rb") and unit:
+        if re.search(
+            r"\b(?:Time\.now|Date\.today|File\.|IO\.|Dir\.|Process\.|TCPSocket|TCPServer|Net::HTTP|SQLite3|Selenium|Playwright|PG\.)",
+            source,
+        ):
+            raise ValueError(f"{file}: unit isolation")
+        return
+    if unit and UNIT.search(source):
+        raise ValueError(f"{file}: unit isolation")
+
+
+def scan_sources():
+    for file in git("ls-files", "tests").splitlines():
+        path = Path(file)
+        if path.suffix not in {
+            ".ts",
+            ".js",
+            ".cjs",
+            ".mjs",
+            ".vue",
+            ".py",
+            ".rb",
+            ".sh",
+            ".tsx",
+            ".jsx",
+            ".mts",
+            ".cts",
+        }:
+            continue
+        unit = (
+            path.suffix not in {".py", ".rb", ".sh"}
+            and file not in REPOSITORY_TESTS
+            and path not in {COMPONENTS / "vitest.config.ts", COMPONENTS / "setup.ts"}
+        )
+        check_fixture(file, path.read_text(), unit or file in RUBY_UNITS)
+
+
+def check_limit(job, limit, sample, today):
+    if not isinstance(sample, dict):
+        raise ValueError(f"{job}: missing job sample")
+    p95 = sample.get("p95_minutes")
+    if type(p95) not in (int, float) or not math.isfinite(p95) or p95 <= 0:
+        raise ValueError(f"{job}: invalid p95")
+    if type(limit) is not int or not 0 < limit <= max(3, math.ceil(p95 * 1.5)):
+        raise ValueError(f"{job}: invalid timeout-minutes")
+    if not 0 <= (today - date.fromisoformat(sample["measured_at"])).days <= 35:
+        raise ValueError(f"{job}: stale or future timing sample")
+
+
+def workflow_limits():
+    # Reuse the ownership suite's Psych parser on checks, where Ruby is installed.
+    paths = [
+        ".github/workflows/" + name + ".yml" for name in ("ci", "main-fast", "codeql")
+    ]
+    return json.loads(
+        subprocess.check_output(
+            [
+                "ruby",
+                "-ryaml",
+                "-rjson",
+                "-e",
+                """
+      puts JSON.generate(ARGV.to_h do |file|
+        jobs = YAML.safe_load_file(file, aliases: true).fetch('jobs')
+        [file, jobs.reject { |_, job| job.key?('uses') }.transform_values { |job| job['timeout-minutes'] }]
+      end)
+    """,
+                *paths,
+            ],
+            timeout=10,
+        )
+    )
+
+
+def validate_limits(workflows):
+    timings = json.loads(Path(".github/ci-timings.json").read_bytes())
+    today = datetime.now(timezone.utc).date()
+    if not 0 <= (today - date.fromisoformat(timings["measured_at"])).days <= 35:
+        raise ValueError("Invalid timing history date")
+    seen = set()
+    for path, jobs in workflows.items():
+        for job, limit in jobs.items():
+            sample = timings["jobs"].get(job)
+            check_limit(job, limit, sample, today)
+            if sample.get("workflow", timings["workflow"]) != path or job in seen:
+                raise ValueError(f"{job}: wrong workflow")
+            seen.add(job)
+    if seen != timings["jobs"].keys():
+        raise ValueError("Incomplete job inventory")
+
+
+def measure(wall, file, action, *args, clock=None, **kwargs):
+    clock = clock or time.monotonic
+    start = clock()
+    result = action(*args, **kwargs)
+    wall[file] = clock() - start
+    return result
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], timeout=30).decode()
 
@@ -107,7 +242,7 @@ export default async function* report(events) {
   for await (const { type, data } of events) {
     if (!data.entryFile || !['test:enqueue', 'test:pass', 'test:fail'].includes(type)) continue
     const id = relative(process.cwd(), data.entryFile) + '::' + data.name
-    if (type === 'test:fail') console.error(data.details.error)
+    if (type === 'test:fail') console.error(id, data.details.error)
     const status = type === 'test:enqueue' ? 'registered'
       : type === 'test:pass' && !data.skip && !data.todo ? 'passed' : 'incomplete'
     yield JSON.stringify([id, status]) + '\\n'
@@ -117,10 +252,28 @@ export default async function* report(events) {
 
 # Observe nested package subprocesses too. Minitest starts reporters before
 # applying its name filter. The TLS script has a single process-level contract.
-RUBY = """
+RUBY = r"""
 if File.basename($0).end_with?('.rb') && File.dirname(File.expand_path($0)) == File.expand_path('tests')
+  start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  file = "tests/#{File.basename($0)}"
+  current = "import"
+  watchdog = Thread.new do
+    IO.select(nil, nil, nil, Integer(ENV.fetch('RUBY_LIMIT')))
+    abort "Hang in #{file}::#{current}"
+  end
   require 'json'
+  at_exit do
+    watchdog.kill
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
+    File.open(ENV.fetch('RUBY_EVENTS'), 'a') { |f| f.puts JSON.generate([file, elapsed]) }
+  end
   require 'minitest'
+  Minitest::Test.prepend(Module.new do
+    define_method(:run) do
+      current = "#{self.class}##{name}"
+      super()
+    end
+  end)
   class EvidenceReporter < Minitest::AbstractReporter
     def emit(name, status)
       id = "tests/#{File.basename($0)}::#{name}"
@@ -135,6 +288,22 @@ if File.basename($0).end_with?('.rb') && File.dirname(File.expand_path($0)) == F
       emit("#{result.class_name}##{result.name}", result.passed? && !result.skipped? ? 'passed' : 'incomplete')
     end
   end
+  if ENV['UNIT_CONTRACT'] == '1'
+    # Loaded before the entry file. Leave runner and stdlib module loading intact.
+    roots = %w[tests zammad-package].map { |path| File.expand_path(path) + '/' }
+    TracePoint.new(:call, :c_call) do |call|
+      next unless File.expand_path(call.path).start_with?(*roots)
+      receiver = call.self
+      io = [File, IO, Dir, Process].include?(receiver) ||
+           (receiver.is_a?(IO) && %i[read readlines gets write sysread syswrite].include?(call.method_id))
+      clock = (receiver == Time && %i[now new].include?(call.method_id)) ||
+              (defined?(Date) && receiver == Date && call.method_id == :today)
+      if io || clock || %i[sleep system spawn exec connect listen bind tcp udp].include?(call.method_id) ||
+         (receiver.is_a?(Module) ? receiver.name.to_s : receiver.class.name.to_s).match?(/\A(?:TCPServer|TCPSocket|Socket|UDPSocket|PG|SQLite3|Selenium|Playwright)\b/)
+        raise "Unit isolation: #{file} #{call.method_id}"
+      end
+    end.enable
+  end
   Minitest.extensions << 'evidence'
   def Minitest.plugin_evidence_init(options)
     reporter << EvidenceReporter.new
@@ -143,18 +312,22 @@ end
 """
 
 
-def events(path):
+def events(path, wall=None):
     ids, results = [], []
     for line in path.read_text().splitlines():
         name, status = json.loads(line)
-        if status == "registered":
+        if type(status) is float:
+            if name in wall:
+                raise ValueError(f"{name}: duplicate wall time")
+            wall[name] = status
+        elif status == "registered":
             ids.append(name)
         else:
             results.append([name, status])
     return {"ids": ids, "results": results}
 
 
-def run(*args, **kwargs):
+def runner_limit():
     timings = json.loads(Path(".github/ci-timings.json").read_bytes())
     job = (
         "build-and-test"
@@ -162,10 +335,45 @@ def run(*args, **kwargs):
         else "checks"
     )
     p95 = timings["jobs"][job]["p95_minutes"]
-    subprocess.run(args, check=True, timeout=math.ceil(p95 * 60 * 1.5), **kwargs)
+    if type(p95) not in (int, float) or not math.isfinite(p95) or p95 <= 0:
+        raise ValueError(f"{job}: invalid runner limit")
+    return job, math.ceil(p95 * 60 * 1.5)
 
 
-def components(directory):
+def run(*args, diagnostic=None, **kwargs):
+    job, limit = runner_limit()
+    try:
+        subprocess.run(args, check=True, timeout=limit, **kwargs)
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(
+            f"{job}: hang after {exc.timeout}s in {diagnostic or args[-1]}"
+        ) from exc
+
+
+# Loaded before the unit entry point, including imports made by fixtures.
+NODE_UNIT = r"""
+import { registerHooks } from 'node:module'
+const deny = name => { throw new Error('Unit isolation: ' + name) }
+registerHooks({
+  resolve(name, context, next) {
+    if (/^(?:node:)?(?:fs|module|process|net|tls|dns|dgram|https?|http2|child_process|worker_threads|sqlite|timers|pg|mysql2|playwright|puppeteer|undici|@playwright\/test)(?:\/|$)/.test(name)) deny(name)
+    return next(name, context)
+  }
+})
+for (const name of ['fetch','WebSocket','setTimeout','setInterval']) globalThis[name] = () => deny(name)
+process.getBuiltinModule = name => deny(name)
+globalThis.Date = class extends Date {
+  static now() { deny('real clock') }
+  constructor(...args) {
+    if (!args.length) deny('real clock')
+    super(...args)
+  }
+}
+performance.now = () => deny('real clock')
+"""
+
+
+def component_listing(directory):
     runner = [
         "pnpm",
         "--filter",
@@ -174,19 +382,36 @@ def components(directory):
         "exec",
         "vitest",
     ]
-    options = [
-        "--config",
-        "vitest.config.ts",
-        "--maxWorkers=4",
-        "--no-file-parallelism",
-    ]
-    listing, output = directory / "list.json", directory / "results.json"
-    run(*runner, "list", "--no-static-parse", *options, f"--json={listing}")
-    ids = [
+    options = ["--config", "vitest.config.ts", "--no-file-parallelism"]
+    listing = directory / "list.json"
+    run(
+        *runner,
+        "list",
+        "--no-static-parse",
+        *options,
+        f"--json={listing}",
+        diagnostic="Vitest discovery",
+    )
+    return [
         f"{Path(row['file']).relative_to(Path.cwd())}::{row['name']}"
         for row in json.loads(listing.read_bytes())
     ]
-    run(*runner, "run", *options, "--reporter=json", f"--outputFile={output}")
+
+
+def component_results(directory, file):
+    output = directory / "results.json"
+    run(
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "--config",
+        "vitest.config.ts",
+        "--no-file-parallelism",
+        "--reporter=json",
+        f"--outputFile={output}",
+        Path(file).name,
+        cwd=COMPONENTS,
+    )
     report = json.loads(output.read_bytes())
     if report["success"] is not True:
         raise ValueError("Vitest failed")
@@ -202,57 +427,84 @@ def components(directory):
                     test["status"],
                 ]
             )
-    return {"ids": ids, "results": results}
+    return results
 
 
-def collect(legs, directory):
+def collect(legs, directory, wall=None):
     if re.search(
         r"--test-(?:only|name-pattern|skip-pattern|shard)\b",
         os.environ.get("NODE_OPTIONS", ""),
     ):
         raise ValueError("Runner filtering is forbidden")
+    if wall is None:
+        wall = {}
     reports = {}
     reporter = directory / "node.mjs"
     reporter.write_text(NODE)
+    guard = directory / "isolate.mjs"
+    guard.write_text(NODE_UNIT)
     plugin = directory / "evidence.rb"
     plugin.write_text(RUBY)
     for leg, files in legs.items():
-        for file in files:
+        if leg == "contracts":
+            continue
+        path = directory / f"{leg}.jsonl"
+        ruby_events = directory / "contracts.jsonl" if leg == "package" else path
+        env = dict(
+            os.environ,
+            RUBYOPT=f"-r{plugin}",
+            RUBY_EVENTS=str(ruby_events),
+            RUBY_LIMIT=str(runner_limit()[1]),
+        )
+        reports[leg] = {"ids": [], "results": []}
+        if leg == "components":
+            reports[leg]["ids"] = component_listing(directory)
+        for file in sorted(files):
             if not file.endswith(".rb"):
                 check_source(Path(file).read_text())
-        if leg == "components":
-            reports[leg] = components(directory)
-        elif leg == "ruby":
-            path = directory / "ruby.jsonl"
-            env = dict(os.environ, RUBYOPT=f"-r{plugin}", RUBY_EVENTS=str(path))
-            for file in sorted(files):
-                if file.endswith("redis-tls.test.rb"):
+            if leg == "components":
+                reports[leg]["results"].extend(
+                    measure(wall, file, component_results, directory, file)
+                )
+                continue
+            elif leg == "ruby":
+                script = file.endswith("redis-tls.test.rb")
+                if script:
                     with path.open("a") as stream:
                         print(
                             json.dumps([file + "::script", "registered"]), file=stream
                         )
-                run("ruby", file, env=env)
-                if file.endswith("redis-tls.test.rb"):
+                run(
+                    "ruby",
+                    file,
+                    env={**env, "UNIT_CONTRACT": "1" if file in RUBY_UNITS else "0"},
+                )
+                if script:
                     with path.open("a") as stream:
                         print(json.dumps([file + "::script", "passed"]), file=stream)
-            reports[leg] = events(path)
-        elif leg in ("node", "package"):
-            output = directory / "node.jsonl"
-            env = os.environ.copy()
-            if leg == "package":
-                path = directory / "contracts.jsonl"
-                env.update(RUBYOPT=f"-r{plugin}", RUBY_EVENTS=str(path))
-            run(
-                "node",
-                "--test",
-                f"--test-reporter={reporter}",
-                f"--test-reporter-destination={output}",
-                *sorted(files),
-                env=env,
+                continue
+            else:
+                options = [] if file in REPOSITORY_TESTS else [f"--import={guard}"]
+                measure(
+                    wall,
+                    file,
+                    run,
+                    "node",
+                    "--test",
+                    *options,
+                    f"--test-timeout={runner_limit()[1] * 1000}",
+                    f"--test-reporter={reporter}",
+                    f"--test-reporter-destination={path}",
+                    file,
+                    env=env,
+                )
+                result = events(path)
+            for key in ("ids", "results"):
+                reports[leg][key].extend(result[key])
+        if leg in ("package", "ruby"):
+            reports["contracts" if leg == "package" else "ruby"] = events(
+                ruby_events, wall
             )
-            reports[leg] = events(output)
-            if leg == "package":
-                reports["contracts"] = events(path)
     return reports
 
 
@@ -354,7 +606,74 @@ def checks_attempt(jobs, run_id, head_sha, current):
     return str(producer)
 
 
+def check_wall(wall, legs):
+    if wall.keys() != set().union(*legs.values()):
+        raise ValueError("Missing or unexpected file timing")
+    for file, value in wall.items():
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{file}: invalid wall time")
+    print("Full file seconds", json.dumps(wall, sort_keys=True))
+
+
+def phases(job):
+    # A completed job is the first point where the end timestamp is known.
+    first = next(
+        step
+        for step in job["steps"]
+        if step["name"]
+        in {"Check pull request title and body", "Lint GitHub Actions workflows"}
+        and step["conclusion"] != "skipped"
+    )
+    points = [
+        datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        for stamp in (
+            job["created_at"],
+            job["started_at"],
+            first["started_at"],
+            job["completed_at"],
+        )
+    ]
+    if points != sorted(points):
+        raise ValueError("Invalid checks timestamps")
+    return {
+        **{
+            name: (end - start).total_seconds()
+            for name, start, end in zip(("queue", "setup", "run"), points, points[1:])
+        },
+        "feedback": (points[-1] - points[0]).total_seconds(),
+    }
+
+
+def python_tests():
+    wall = {}
+    for file in git("ls-files", "tests/test*.py").splitlines():
+        if Path(file).parent == Path("tests") and Path(file).stem.isidentifier():
+            measure(
+                wall,
+                file,
+                run,
+                sys.executable,
+                "-I",
+                "-B",
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "tests",
+                "-v",
+                "-p",
+                Path(file).name,
+            )
+    if not wall:
+        raise ValueError("No Python test files")
+    print("Python file seconds", json.dumps(wall))
+
+
 def main(mode):
+    if mode == "python":
+        scan_sources()
+        python_tests()
+        return
     event = os.environ["GITHUB_EVENT_NAME"]
     payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     selector = runpy.run_path(str(Path(__file__).with_name("ci-selection.py")))
@@ -370,7 +689,7 @@ def main(mode):
             "GITHUB_RUN_ATTEMPT",
         )
     ]
-    if mode == "gate" and context[-1] != "1":
+    if mode == "gate":
         endpoint = (
             f"repos/{context[0]}/actions/runs/{context[3]}/jobs?filter=all&per_page=100"
         )
@@ -386,6 +705,12 @@ def main(mode):
             else context[1]
         )
         context[-1] = checks_attempt(rows, int(context[3]), head, int(context[-1]))
+        producer = next(
+            job
+            for job in rows
+            if job["name"] == "checks" and str(job["run_attempt"]) == context[-1]
+        )
+        print("Checks seconds", json.dumps(phases(producer)))
     context.append(git("rev-parse", "HEAD^{tree}").strip())
     if git("rev-parse", "HEAD").strip() != context[1]:
         raise ValueError("Wrong tested revision")
@@ -394,10 +719,21 @@ def main(mode):
             payload["pull_request"][side]["sha"] for side in ("base", "head")
         )
     if mode in ("run", "fast"):
+        scan_sources()
+        if mode == "run":
+            limits = workflow_limits()
+            validate_limits(limits)
+        wall = {}
         with TemporaryDirectory() as temp:
-            record = {"context": context, "legs": collect(legs, Path(temp))}
+            record = {
+                "context": context,
+                "legs": collect(legs, Path(temp), wall),
+                "wall": wall,
+            }
+        check_wall(wall, legs)
         verify(record, context, legs)
         if mode == "run":
+            record["limits"] = limits
             encoded = base64.b64encode(
                 zlib.compress(json.dumps(record).encode())
             ).decode()
@@ -412,8 +748,14 @@ def main(mode):
     data = decoded.decompress(raw, 500000)
     if not decoded.eof or decoded.unused_data:
         raise ValueError("Invalid or oversized evidence")
-    verify(json.loads(data), context, legs)
-    if mode == "gate":
+    record = json.loads(data)
+    verify(record, context, legs)
+    scan_sources()
+    if mode == "shadow":
+        validate_limits(workflow_limits())
+    else:
+        validate_limits(record["limits"])
+        check_wall(record["wall"], legs)
         platform_receipt(
             api(f"repos/WasalX/wasalx-platform/actions/jobs/{PLATFORM['id']}")
         )

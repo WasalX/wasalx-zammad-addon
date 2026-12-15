@@ -144,7 +144,7 @@ jobs:
         id: pnpm-cache
         uses: ./.github/actions/ci-pnpm
       - name: Test CI evidence, selection and pull request format
-        run: python3 -I -B -m unittest discover -s tests -v
+        run: python3 -I -B .github/actions/ci-evidence.py python
       - name: Check source copyright headers
         run: node scripts/check-copyright-headers.mjs
       - &install-ruby
@@ -401,7 +401,7 @@ jobs:
       - name: Require protected PR format
         if: github.event_name == 'pull_request'
         run: python3 -I -B "$RUNNER_TEMP/pr-format-check.py" --event "$GITHUB_EVENT_PATH"
-      - name: Verify native evidence, platform receipt and public privacy
+      - name: Verify job limits, wall times, native evidence, platform receipt and public privacy
         env:
           REPORTS: ${{ needs.checks.outputs.reports }}
           GH_TOKEN: ${{ github.token }}

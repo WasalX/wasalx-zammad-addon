@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 WasalX
+import { resetClock } from './setup.ts'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { sourceText } from './sources.ts'
 import { resolve } from 'node:path'
 
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
@@ -408,7 +409,7 @@ describe('WhatsApp Groups workspace', () => {
   })
 
   afterEach(() => {
-    vi.useRealTimers()
+    resetClock()
     document.documentElement.lang = 'en'
     document.querySelector('meta[name="csrf-token"]')?.remove()
     Reflect.deleteProperty(navigator, 'mediaDevices')
@@ -792,7 +793,7 @@ describe('WhatsApp Groups workspace', () => {
     expect(mention.text()).not.toContain('14165550167')
     await mention.trigger('click')
     expect(wrapper.get('textarea').element.value).toBe('@12025550184 ')
-    vi.useRealTimers()
+    resetClock()
     await wrapper.get('textarea').setValue('@12025550184 please review')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
@@ -4131,12 +4132,11 @@ describe('WhatsApp Groups workspace', () => {
     expect(wrapper.get('.wasalx-ticket-list article p').classes()).toEqual(
       expect.arrayContaining(['line-clamp-2', 'break-words']),
     )
-    const source = await readFile(
+    const source = sourceText(
       resolve(
         process.cwd(),
         '../../zammad-package/app/frontend/apps/desktop/pages/wasalx-groups/views/WasalxGroups.vue',
       ),
-      'utf8',
     )
     expect(source).toMatch(
       /<p v-if="loadingTickets && !tickets\.length"[^>]*role="status"/u,

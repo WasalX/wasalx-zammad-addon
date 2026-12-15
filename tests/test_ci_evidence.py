@@ -183,3 +183,183 @@ class Evidence(unittest.TestCase):
                 run.assert_called_once_with(
                     ("node", "--test"), check=True, timeout=seconds
                 )
+
+    def test_limits(self):
+        from datetime import date, timedelta
+
+        today = date(2026, 12, 15)
+        sample = {"measured_at": str(today - timedelta(days=35)), "p95_minutes": 2.1}
+        check = api["check_limit"]
+        check("job", 4, sample, today)
+        check("job", 3, {**sample, "p95_minutes": 0.1}, today)
+        for limit, row in [
+            (3, None),
+            (0, sample),
+            (None, sample),
+            (False, sample),
+            (5, sample),
+            (3, {**sample, "p95_minutes": 0}),
+            (3, {**sample, "measured_at": str(today - timedelta(days=36))}),
+        ]:
+            with (
+                self.subTest(limit=limit, row=row),
+                self.assertRaisesRegex(ValueError, "job"),
+            ):
+                check("job", limit, row, today)
+
+    def test_unit_fixtures_and_waits(self):
+        check = api["check_fixture"]
+        for file in ("tests/sample.test.ts", "tests/fixtures/helper.ts"):
+            check(file, "const value = 42", True)
+            for source in (
+                "import 'node:fs'",
+                "import('http')",
+                "new Date()",
+                "Date.now()",
+                "import 'playwright'",
+                "fetch('/api')",
+                "import 'pg'",
+            ):
+                with (
+                    self.subTest(file=file, source=source),
+                    self.assertRaises(ValueError),
+                ):
+                    check(file, source, True)
+        for wait in (
+            "sleep " + "1",
+            "time.sle" + "ep(1)",
+            "waitFor" + "Timeout(1)",
+            "set" + "Timeout(done, 10)",
+        ):
+            with self.assertRaises(ValueError):
+                check("tests/integration", wait, False)
+
+    def test_full_file_wall(self):
+        import json
+
+        now = 0
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            file = directory / "sample.test.mjs"
+            file.write_text("import 'node:test'")
+
+            def lifecycle(*args, **kwargs):
+                nonlocal now
+                self.assertEqual(args[0][-1], str(file))
+                now += 3  # import
+                now += 5  # transform and collection
+                now += 7  # fixture setup
+                now += 11  # execution
+                (directory / "node.jsonl").write_text(
+                    "".join(
+                        json.dumps(["test", status]) + "\n"
+                        for status in ("registered", "passed")
+                    )
+                )
+                now += 13  # teardown after the terminal result
+
+            wall = {}
+            with (
+                patch("time.monotonic", side_effect=lambda: now),
+                patch("subprocess.run", side_effect=lifecycle),
+            ):
+                api["collect"]({"node": {str(file)}}, directory, wall)
+            self.assertEqual(wall, {str(file): 39})
+
+    def test_hang_names_file(self):
+        import subprocess
+
+        with (
+            patch("subprocess.run", side_effect=subprocess.TimeoutExpired("node", 1)),
+            self.assertRaisesRegex(TimeoutError, "stuck.test.ts"),
+        ):
+            api["run"]("node", "stuck.test.ts")
+
+    def test_runtime_guard_before_unit_and_fixture_import(self):
+        import subprocess
+
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            guard = directory / "guard.mjs"
+            guard.write_text(api["NODE_UNIT"])
+            entry = directory / "unit.mjs"
+            helper = directory / "fixture.mjs"
+            for source in (
+                "import 'node:fs/promises'",
+                "import 'node:http'",
+                "import 'node:sqlite'",
+                "globalThis['fetch']()",
+                "Date.now()",
+                "set" + "Timeout(()=>{},5)",
+            ):
+                for fixture in (True, False):
+                    helper.write_text(source)
+                    entry.write_text("import './fixture.mjs'" if fixture else source)
+                    result = subprocess.run(
+                        ["node", f"--import={guard}", str(entry)],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    with self.subTest(source=source, fixture=fixture):
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("Error: Unit isolation:", result.stderr)
+
+    def test_wall_coverage_and_phases(self):
+        check = api["check_wall"]
+        plan = {"node": {"a", "b"}}
+        check({"a": 1, "b": 2}, plan)
+        for wall in (
+            {"a": 1},
+            {"a": 1, "b": 0},
+            {"a": 1, "b": float("inf")},
+            {"a": 1, "b": 1, "c": 1},
+        ):
+            with self.assertRaises(ValueError):
+                check(wall, plan)
+        job = {
+            "created_at": "2026-01-01T00:00:00Z",
+            "started_at": "2026-01-01T00:00:02Z",
+            "steps": [
+                {
+                    "name": "Lint GitHub Actions workflows",
+                    "started_at": "2026-01-01T00:00:07Z",
+                    "conclusion": "success",
+                }
+            ],
+            "completed_at": "2026-01-01T00:00:17Z",
+        }
+        self.assertEqual(
+            api["phases"](job), {"queue": 2, "setup": 5, "run": 10, "feedback": 17}
+        )
+
+    def test_hung_test_names_id(self):
+        import subprocess
+
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            reporter = directory / "reporter.mjs"
+            reporter.write_text(api["NODE"])
+            path = directory / "hang.test.mjs"
+            path.write_text("""import test from 'node:test'
+test('blocked fixture', async t => {
+  const {port1, port2} = new MessageChannel()
+  t.after(() => {port1.close();port2.close()})
+  port1.on('message', () => {})
+  await new Promise(() => {})
+})""")
+            result = subprocess.run(
+                [
+                    "node",
+                    "--test",
+                    "--test-timeout=100",
+                    f"--test-reporter={reporter}",
+                    str(path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("hang.test.mjs::blocked fixture", result.stderr)
+            self.assertIn("timed out", result.stderr)

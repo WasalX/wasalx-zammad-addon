@@ -69,6 +69,8 @@
       "scripts/pr-size.mjs",
       "tests/**/tsconfig*.json",
       "tests/**/vitest.config.*",
+      "tests/zammad-sidebar-component/setup.ts",
+      "tests/zammad-sidebar-component/sources.ts",
       "tests/ci-*.json",
       "tests/ci-*.test.ts",
       "tests/ci-critical-review.test.ts",

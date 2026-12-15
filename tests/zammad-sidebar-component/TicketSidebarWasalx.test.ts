@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 WasalX
-import { readFileSync } from 'node:fs'
+import { resetClock } from './setup.ts'
+import { sourceText } from './sources.ts'
 import {
   afterEach,
   beforeEach,
@@ -352,7 +353,7 @@ describe('restored native composer preview', () => {
   afterEach(() => {
     while (mounted.length) mounted.pop()?.unmount()
     while (composers.length) composers.pop()?.root.destroy()
-    vi.useRealTimers()
+    resetClock()
     document.head.querySelector('meta[name="csrf-token"]')?.remove()
     vi.unstubAllGlobals()
   })
@@ -660,7 +661,7 @@ describe('TicketSidebarWasalx mounted agent interactions', () => {
   })
 
   afterEach(() => {
-    vi.useRealTimers()
+    resetClock()
     while (mounted.length) mounted.pop()?.unmount()
     document.head.querySelector('meta[name="csrf-token"]')?.remove()
     vi.unstubAllGlobals()
@@ -930,7 +931,7 @@ describe('TicketSidebarWasalx mounted agent interactions', () => {
     expect(
       wrapper.get('[data-test-id="wasalx-ticket-panel"]').text(),
     ).toContain('Sent')
-    vi.useRealTimers()
+    resetClock()
   })
 
   test('retains the panel through a failed background refresh and its retry', async () => {
@@ -956,7 +957,7 @@ describe('TicketSidebarWasalx mounted agent interactions', () => {
     ).toBe(false)
     const status = wrapper.get('[role="status"]')
     expect(status.text()).toContain('WasalX status could not be loaded.')
-    vi.useRealTimers()
+    resetClock()
     await expectComponentAccessible(wrapper)
 
     status.get('button').element.click()
@@ -1249,7 +1250,7 @@ describe.each(['desktop', 'mobile'] as const)(
       vi.stubGlobal('fetch', fetchMock)
     })
     afterEach(() => {
-      vi.useRealTimers()
+      resetClock()
       while (mounted.length) mounted.pop()?.unmount()
       document.head.querySelector('meta[name="csrf-token"]')?.remove()
       vi.unstubAllGlobals()
@@ -1275,9 +1276,8 @@ describe.each(['desktop', 'mobile'] as const)(
       await expectComponentAccessible(wrapper)
     })
     test('renders panel values from the Arabic catalog', async () => {
-      const catalog = readFileSync(
+      const catalog = sourceText(
         `${process.cwd()}/../../zammad-package/i18n/wasalx.ar.po`,
-        'utf8',
       )
       const arabic = new Map(
         Array.from(
@@ -1343,9 +1343,8 @@ describe.each(['desktop', 'mobile'] as const)(
       expect(wrapper.text()).toContain('Retry status check')
     })
     test('draws Arabic labels in the variable Noto Sans Arabic face, bold included', async () => {
-      const css = readFileSync(
+      const css = sourceText(
         `${process.cwd()}/../../zammad-package/app/frontend/shared/wasalx/tokens.css`,
-        'utf8',
       )
       const face = /@font-face \{([^}]*)\}/u.exec(css)?.[1] ?? ''
       expect(face).toContain("font-family: 'Noto Sans Arabic';")
@@ -1370,7 +1369,9 @@ describe.each(['desktop', 'mobile'] as const)(
     test('draws the portal link as the full-width accent inside the panel', async () => {
       const value = panel('SENT')
       value.connection.provider = 'META'
-      value.service_window_expires_at = new Date(Date.now() - 1).toISOString()
+      value.service_window_expires_at = new Date(
+        vi.getMockedSystemTime()!.getTime() - 1,
+      ).toISOString()
       fetchMock.mockResolvedValue(response(value) as Response)
       const wrapper = open()
       await flushPromises()
@@ -1394,9 +1395,8 @@ describe.each(['desktop', 'mobile'] as const)(
       }
     })
     test('mirrors the outbound portal mark in right-to-left locales', async () => {
-      const css = readFileSync(
+      const css = sourceText(
         `${process.cwd()}/../../zammad-package/app/frontend/shared/wasalx/tokens.css`,
-        'utf8',
       )
       expect(css).toMatch(
         /\.wasalx-mirror-rtl \{\s*display:\s*inline-block;\s*\}/u,
@@ -1434,9 +1434,8 @@ describe.each(['desktop', 'mobile'] as const)(
       await expectComponentAccessible(wrapper)
     })
     test('announces loading through a status live region and disables skeleton pulse for reduced motion', async () => {
-      const source = readFileSync(
+      const source = sourceText(
         `${process.cwd()}/../../zammad-package/app/frontend/shared/components/WasalxTicketOperations/WasalxTicketOperations.vue`,
-        'utf8',
       )
       expect(source).toMatch(
         /@media \(prefers-reduced-motion: reduce\) \{\s*\.animate-pulse \{\s*animation:\s*none;\s*\}\s*\}/u,
@@ -1511,7 +1510,7 @@ test('mobile background 404 removes old status and exact triggering-message cont
     )
   } finally {
     while (mounted.length) mounted.pop()?.unmount()
-    vi.useRealTimers()
+    resetClock()
     vi.unstubAllGlobals()
     delete (document as unknown as { visibilityState?: string }).visibilityState
   }
@@ -1564,7 +1563,7 @@ describe('direct ticket customer-service window', () => {
     while (mounted.length) mounted.pop()?.unmount()
     while (composers.length) composers.pop()?.root.destroy()
     while (messageLists.length) messageLists.pop()?.remove()
-    vi.useRealTimers()
+    resetClock()
     vi.unstubAllGlobals()
   })
 
@@ -1627,7 +1626,7 @@ describe('direct ticket customer-service window', () => {
     expect(trigger?.className).not.toMatch(/border-current|red-/u)
     expect(trigger?.className).toContain('border-neutral-300')
     // axe schedules its checks on real timers.
-    vi.useRealTimers()
+    resetClock()
     await expectComponentAccessible(wrapper)
 
     await nodes.internal.input(true, false)

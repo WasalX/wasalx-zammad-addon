@@ -69,7 +69,7 @@
       "p50_seconds": 28,
       "p95_minutes": 0.55
     },
-    "codeql": {
+    "analyze": {
       "measured_at": "2026-12-14",
       "workflow": ".github/workflows/codeql.yml",
       "runs": 9,
