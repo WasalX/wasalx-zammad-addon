@@ -41,6 +41,11 @@
         "setup_p95_seconds": 49
       }
     },
+    "candidate-gate": {
+      "measured_at": "2026-12-14",
+      "p95_minutes": 0.32,
+      "note": "Initial estimate from ci-gate on the same runner (runs 46824762856 through 49330941933). Replace with direct samples after the split."
+    },
     "ci-gate": {
       "measured_at": "2026-12-14",
       "runs": 25,

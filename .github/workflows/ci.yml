@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       reports: ${{ steps.evidence.outputs.reports }}
-      candidate: ${{ steps.candidate.outputs.reports }}
+      candidate: ${{ steps.runner-changes.outputs.changed == 'false' && steps.evidence.outputs.reports || steps.candidate.outputs.reports }}
       base-plan: ${{ steps.suites.outputs.package }},${{ steps.suites.outputs.ruby }},${{ steps.suites.outputs.components }}
       shadow-plan: ${{ steps.shadow.outputs.package }},${{ steps.shadow.outputs.ruby }},${{ steps.shadow.outputs.components }}
     steps:
@@ -50,13 +50,17 @@ jobs:
           [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
           git show "$BASE:.github/actions/ci-selection.py" > "$RUNNER_TEMP/ci-selection.py"
           git show "$BASE:scripts/pr-format-check.py" > "$RUNNER_TEMP/pr-format-check.py"
-          # First installation only. Subsequent bases must contain the adapter.
-          if [[ "$BASE" == b19f05ac208759ce6fa29e03b8bf2303ef85a3f7 ]]; then
-            [[ "$GITHUB_EVENT_NAME" == pull_request ]]
-            [[ "$(git rev-parse "$GITHUB_SHA^1")" == "$BASE" ]]
-            BASE=$GITHUB_SHA
-          fi
           git show "$BASE:.github/actions/ci-evidence.py" > "$RUNNER_TEMP/ci-evidence.py"
+      - name: Detect candidate runner changes
+        id: runner-changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          files=$(git diff --name-only "$BASE" "$GITHUB_SHA" -- .github/actions/ci-evidence.py .github/actions/ci-selection.py)
+          changed=false
+          if [[ -n "$files" ]]; then changed=true; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
       - name: Select affected test suites
         if: github.event_name == 'pull_request'
         id: suites
@@ -297,13 +301,13 @@ jobs:
           WASALX_TEST_NATIVE_ROOT: ${{ runner.temp }}/native
         run: python3 -I -B "$RUNNER_TEMP/ci-evidence.py" run
       - name: Collect candidate runner evidence on the same checkout
-        if: github.event_name == 'pull_request'
+        if: steps.runner-changes.outputs.changed == 'true'
         id: candidate
         env:
           WASALX_TEST_NATIVE_ROOT: ${{ runner.temp }}/native
         run: python3 -I -B .github/actions/ci-evidence.py run
       - name: Shadow candidate evidence and privacy rules
-        if: github.event_name == 'pull_request'
+        if: steps.runner-changes.outputs.changed == 'true'
         env:
           CANDIDATE: ${{ steps.candidate.outputs.reports }}
           REPORTS: ${{ steps.evidence.outputs.reports }}
@@ -362,9 +366,23 @@ jobs:
         continue-on-error: true
         run: python3 -B scripts/check-source-style.py report
 
+  candidate-gate:
+    if: github.event_name == 'pull_request'
+    needs: [checks]
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    permissions: {contents: read, actions: read, pull-requests: read}
+    steps:
+      - *checkout-source
+      - name: Shadow the candidate gate with its own evidence
+        env:
+          REPORTS: ${{ needs.checks.outputs.candidate }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B .github/actions/ci-evidence.py gate
+
   ci-gate:
     if: always()
-    needs: [checks, pr-checks, codeql, code-scanning-gate]
+    needs: [checks, candidate-gate, pr-checks, codeql, code-scanning-gate]
     runs-on: ubuntu-slim
     timeout-minutes: 3
     permissions:
@@ -376,6 +394,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           CHECKS: ${{ needs.checks.result }}
+          CANDIDATE_GATE: ${{ needs.candidate-gate.result }}
           PR_CHECKS: ${{ needs.pr-checks.result }}
           DEPENDENCY_REVIEW: ${{ needs.pr-checks.outputs.dependency-review }}
           CODEQL: ${{ needs.codeql.result }}
@@ -385,14 +404,14 @@ jobs:
             echo '::error::Manual CI can run only on main.'
             exit 1
           fi
-          case "$EVENT:$CHECKS:$PR_CHECKS:$DEPENDENCY_REVIEW:$CODEQL:$CODE_SCANNING_GATE" in
-            pull_request:success:success:success:skipped:skipped|\
-            pull_request:success:failure:success:skipped:skipped) exit 0 ;;
-            push:success:skipped::success:skipped) exit 0 ;;
-            schedule:success:skipped::success:success|\
-            workflow_dispatch:success:skipped::success:success) exit 0 ;;
+          case "$EVENT:$CHECKS:$CANDIDATE_GATE:$PR_CHECKS:$DEPENDENCY_REVIEW:$CODEQL:$CODE_SCANNING_GATE" in
+            pull_request:success:success:success:success:skipped:skipped|\
+            pull_request:success:success:failure:success:skipped:skipped) exit 0 ;;
+            push:success:skipped:skipped::success:skipped) exit 0 ;;
+            schedule:success:skipped:skipped::success:success|\
+            workflow_dispatch:success:skipped:skipped::success:success) exit 0 ;;
           esac
-          echo "Unexpected CI results for $EVENT: checks=$CHECKS, pr-checks=$PR_CHECKS, dependency-review=$DEPENDENCY_REVIEW, codeql=$CODEQL, code-scanning-gate=$CODE_SCANNING_GATE" >&2
+          echo "Unexpected CI results for $EVENT: checks=$CHECKS, candidate-gate=$CANDIDATE_GATE, pr-checks=$PR_CHECKS, dependency-review=$DEPENDENCY_REVIEW, codeql=$CODEQL, code-scanning-gate=$CODE_SCANNING_GATE" >&2
           exit 1
       - name: Compare suite decisions
         if: github.event_name == 'pull_request'
@@ -415,12 +434,6 @@ jobs:
           REPORTS: ${{ needs.checks.outputs.reports }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -I -B "$RUNNER_TEMP/ci-evidence.py" gate
-      - name: Shadow the candidate gate with its own evidence
-        if: github.event_name == 'pull_request'
-        env:
-          REPORTS: ${{ needs.checks.outputs.candidate }}
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -I -B .github/actions/ci-evidence.py gate
       - name: Require the critical-path review verdict
         if: github.event_name == 'pull_request'
         shell: bash
