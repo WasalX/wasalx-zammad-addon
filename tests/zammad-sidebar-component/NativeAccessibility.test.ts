@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 WasalX
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { sourceText } from './sources.ts'
 import { resolve } from 'node:path'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import axe from 'axe-core'
 import { afterEach, describe, expect, test } from 'vitest'
 
@@ -20,18 +20,14 @@ import {
 } from './stubs/native-accessibility.ts'
 
 const disposers: Array<() => void> = []
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
-const css = readFileSync(
+const settle = flushPromises
+const css = sourceText(
   `${process.cwd()}/../../zammad-package/app/frontend/shared/wasalx/accessibility.css`,
-  'utf8',
 )
 // Keep the Zammad 7.1.3 fixture fixed for markup and light/dark contrast regressions.
 // The separately pinned zammad-native-accessibility fixture tracks zammad-upstream.json.
 const upstream = (file: string) =>
-  readFileSync(
-    `${process.cwd()}/../fixtures/zammad-7.1.3/app/frontend/${file}`,
-    'utf8',
-  )
+  sourceText(`${process.cwd()}/../fixtures/zammad-7.1.3/app/frontend/${file}`)
 const tokens: Record<string, string> = Object.fromEntries(
   [
     ...upstream('apps/desktop/styles/tokens.css').matchAll(
@@ -390,13 +386,10 @@ describe('native desktop/mobile accessibility overlay', () => {
 
   test('binds the shipped native fixture to the declared Zammad version and revision', () => {
     const declared = JSON.parse(
-      readFileSync(
-        resolve(process.cwd(), '../../zammad-upstream.json'),
-        'utf8',
-      ),
+      sourceText(resolve(process.cwd(), '../../zammad-upstream.json')),
     )
     const { version, revision, files } = JSON.parse(
-      readFileSync(resolve(shippedFixture, 'source.json'), 'utf8'),
+      sourceText(resolve(shippedFixture, 'source.json')),
     ) as { version: string; revision: string; files: Record<string, string> }
 
     expect({ version, revision }).toEqual(declared)
@@ -404,7 +397,7 @@ describe('native desktop/mobile accessibility overlay', () => {
     expect(revision).toMatch(/^[\da-f]{40}$/u)
     expect(Object.keys(files).length).toBeGreaterThan(0)
     for (const [file, sha256] of Object.entries(files)) {
-      const content = readFileSync(resolve(shippedFixture, file))
+      const content = sourceText(resolve(shippedFixture, file))
       const actual = createHash('sha256').update(content).digest('hex')
       expect(actual, file).toBe(sha256)
     }
@@ -414,8 +407,7 @@ describe('native desktop/mobile accessibility overlay', () => {
     'matches the shipped CLOSED and OpenID markup at 4.5:1 in %s',
     (theme) => {
       const frontend = resolve(shippedFixture, 'app/frontend')
-      const source = (path: string) =>
-        readFileSync(resolve(frontend, path), 'utf8')
+      const source = (path: string) => sourceText(resolve(frontend, path))
       const nativeTokens = Object.fromEntries(
         Array.from(
           source('apps/desktop/styles/tokens.css').matchAll(

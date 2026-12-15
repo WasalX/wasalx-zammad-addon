@@ -243,14 +243,13 @@ test('Tier 1 selects suites after checkout and retains full qualification', () =
   const whenSelected = (suite: string) =>
     'steps.suites.outputs.' + suite + " != 'false'"
 
-  const bootstrap = steps.find(
+  const prepare = steps.find(
     (step) => step.name === 'Load protected evidence rules',
   )
   assert.ok(
-    bootstrap?.run?.includes(
-      '[[ "$(git rev-parse "$GITHUB_SHA^1")" == "$BASE" ]]\n  BASE=$GITHUB_SHA',
-    ),
+    prepare?.run?.includes('git show "$BASE:.github/actions/ci-evidence.py"'),
   )
+  assert.doesNotMatch(prepare.run, /BASE=/u)
   const evidence = steps.find((step) => step.id === 'evidence')
   assert.equal(evidence?.run, 'python3 -I -B "$RUNNER_TEMP/ci-evidence.py" run')
   assert.equal(evidence.if, undefined)
@@ -258,6 +257,58 @@ test('Tier 1 selects suites after checkout and retains full qualification', () =
   assert.equal(
     run('ci-evidence.py shadow')?.env?.REPORTS,
     '${{ steps.evidence.outputs.reports }}',
+  )
+  const candidate = steps.find((step) => step.id === 'candidate')
+  assert.equal(
+    candidate?.run,
+    'python3 -I -B .github/actions/ci-evidence.py run',
+  )
+  assert.equal(
+    candidate?.env?.WASALX_TEST_NATIVE_ROOT,
+    evidence.env?.WASALX_TEST_NATIVE_ROOT,
+  )
+  assert.equal(
+    checks.outputs?.candidate,
+    "${{ steps.runner-changes.outputs.changed == 'false' && steps.evidence.outputs.reports || steps.candidate.outputs.reports }}",
+  )
+  assert.equal(
+    run('ci-evidence.py shadow')?.env?.CANDIDATE,
+    '${{ steps.candidate.outputs.reports }}',
+  )
+  const gateSteps = readWorkflows()['ci.yml'].jobs['ci-gate'].steps!
+  assert.ok(
+    gateSteps.some(
+      (step) => step.name === 'Require the critical-path review verdict',
+    ),
+  )
+  assert.ok(
+    gateSteps.every(
+      (step) => !step.run?.includes(' .github/actions/ci-evidence.py'),
+    ),
+  )
+  const changes = steps.find((step) => step.id === 'runner-changes')
+  assert.equal(changes?.if, "github.event_name == 'pull_request'")
+  assert.ok(
+    changes.run?.includes(
+      'git diff --name-only "$BASE" "$GITHUB_SHA" -- .github/actions/ci-evidence.py .github/actions/ci-selection.py',
+    ),
+  )
+  assert.equal(candidate.if, "steps.runner-changes.outputs.changed == 'true'")
+  assert.equal(run('ci-evidence.py shadow')?.if, candidate.if)
+  const isolated = readWorkflows()['ci.yml'].jobs['candidate-gate']
+  assert.deepEqual(isolated.needs, ['checks'])
+  assert.equal(isolated.if, "github.event_name == 'pull_request'")
+  assert.deepEqual(isolated.permissions, {
+    actions: 'read',
+    contents: 'read',
+    'pull-requests': 'read',
+  })
+  const shadowGate = isolated.steps?.find(
+    (step) => step.run === 'python3 -I -B .github/actions/ci-evidence.py gate',
+  )
+  assert.equal(
+    shadowGate?.env?.REPORTS,
+    '${{ needs.checks.outputs.candidate }}',
   )
   const gate = readWorkflows()['ci.yml'].jobs['ci-gate'].steps?.find((step) =>
     step.run?.endsWith('ci-evidence.py" gate'),
@@ -297,7 +348,7 @@ test('CodeQL scans four languages within its measured budget', () => {
     'python',
   ])
   const timings = JSON.parse(read('.github/ci-timings.json'))
-  const { codeql } = timings.jobs
+  const { analyze: codeql } = timings.jobs
   assert.equal(timings.workflow, '.github/workflows/ci.yml')
   assert.equal(codeql.workflow, '.github/workflows/codeql.yml')
   const seconds: Record<string, number> = codeql.p95_seconds_by_language
@@ -429,6 +480,13 @@ test('workflow concurrency supersedes runs of the same PR and older Tier 2 main 
   })
 
   for (const [file, workflow] of Object.entries(workflows)) {
+    if (file === 'promote.yml') {
+      assert.deepEqual(workflow.concurrency, {
+        group: '${{ github.workflow }}-${{ github.run_id }}',
+        'cancel-in-progress': false,
+      })
+      continue
+    }
     if (policyCallers.some(([caller]) => file === caller)) {
       // The reusable writers serialize their own work.
       assert.deepEqual(
@@ -471,6 +529,7 @@ test('PR checks run independently before the CI gate', () => {
   assert.equal(jobs['pr-checks'].if, "github.event_name == 'pull_request'")
   assert.deepEqual(jobs['ci-gate'].needs, [
     'checks',
+    'candidate-gate',
     'pr-checks',
     'codeql',
     'code-scanning-gate',
@@ -566,6 +625,7 @@ test('ci-gate accepts only the required results for each event and ref', () => {
       EVENT: event,
       GITHUB_REF: ref,
       CHECKS: 'success',
+      CANDIDATE_GATE: event === 'pull_request' ? 'success' : 'skipped',
       PR_CHECKS: pr,
       DEPENDENCY_REVIEW: review,
       CODEQL: codeql,
@@ -580,6 +640,8 @@ test('ci-gate accepts only the required results for each event and ref', () => {
     }
     for (const result of results) {
       if (result !== 'success') requireResult({ ...values, CHECKS: result }, 1)
+      if (result !== values.CANDIDATE_GATE)
+        requireResult({ ...values, CANDIDATE_GATE: result }, 1)
       if (result !== review)
         requireResult({ ...values, DEPENDENCY_REVIEW: result }, 1)
       const prAccepted =
@@ -593,6 +655,7 @@ test('ci-gate accepts only the required results for each event and ref', () => {
       }
     }
   }
+  assert.equal(gate.env?.CANDIDATE_GATE, '${{ needs.candidate-gate.result }}')
   assert.equal(gate.env?.CODEQL, '${{ needs.codeql.result }}')
   assert.equal(
     gate.env?.CODE_SCANNING_GATE,
@@ -794,7 +857,8 @@ function ciOwnedTests() {
   const owned: string[] = []
   if (
     steps.some(
-      ({ run }) => run === 'python3 -I -B -m unittest discover -s tests -v',
+      ({ run }) =>
+        run === 'python3 -I -B .github/actions/ci-evidence.py python',
     )
   ) {
     for (const file of tracked(repository, 'tests/test*.py')) {

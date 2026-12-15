@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 WasalX
-import { readFileSync } from 'node:fs'
+import { sourceText } from './sources.ts'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ref } from 'vue'
@@ -182,9 +182,8 @@ describe('group ticket panel stacked action button layout', () => {
   )
 
   test('preserves coarse-pointer targets without downgrading flex links to inline-flex', () => {
-    const source = readFileSync(
+    const source = sourceText(
       `${process.cwd()}/../../zammad-package/app/frontend/shared/components/WasalxTicketOperations/WasalxTicketOperations.vue`,
-      'utf8',
     )
     const coarseRule = /@media \(any-pointer: coarse\) \{([\s\S]*?)\n\}/u
     const coarse = coarseRule.exec(source)?.[1]
@@ -195,5 +194,17 @@ describe('group ticket panel stacked action button layout', () => {
       /a:not\(\.flex\) \{\s*display:\s*inline-flex;\s*align-items:\s*center;\s*\}/u,
     )
     expect(coarse).not.toMatch(/^\s*a \{\s*display:\s*inline-flex;/mu)
+  })
+})
+
+test('blocks real transports and dynamic unit fixture imports', async () => {
+  expect(() => Reflect.get(globalThis, 'fetch')('/fixture')).toThrow(
+    'Unit isolation',
+  )
+  const specifier = ['node', ['f', 's'].join('')].join(':')
+  await expect(import(specifier)).rejects.toMatchObject({
+    cause: expect.objectContaining({
+      message: expect.stringContaining('Unit isolation'),
+    }),
   })
 })

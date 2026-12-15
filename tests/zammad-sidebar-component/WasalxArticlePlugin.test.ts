@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 WasalX
-import {
-  copyFileSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { join } from 'node:path'
-
+import { sourceText } from './sources.ts'
 import { createNode, type FormKitNode } from '@formkit/core'
 import * as defaultRules from '@formkit/rules'
 import { createValidationPlugin } from '@formkit/validation'
@@ -544,9 +536,8 @@ describe('WasalX template dialog', () => {
     'shows the payment responsibility conflict in %s',
     async (locale, direction, message) => {
       const { openWasalxTemplateDialog } = await import(modulePath)
-      const catalog = readFileSync(
+      const catalog = sourceText(
         `${process.cwd()}/../../zammad-package/i18n/wasalx.${locale}.po`,
-        'utf8',
       )
       const translations = new Map(
         Array.from(
@@ -628,7 +619,7 @@ describe('WasalX native navigation registration', () => {
   const menuModule = `${frontend}/apps/desktop/components/layout/LayoutSidebar/LeftSidebar/AvatarMenu/plugins/wasalx-mobile.ts`
 
   test('registers the agent Groups link on both supported desktop versions', () => {
-    const routes = readFileSync(routeModule, 'utf8')
+    const routes = sourceText(routeModule)
     expect(routes).toMatch(/mainNavigation: true/u)
     expect(routes).toMatch(/level: 1/u)
     expect(routes).toMatch(/requiredPermission: \['ticket\.agent'\]/u)
@@ -661,7 +652,7 @@ describe('WasalX native navigation registration', () => {
   )
 
   test('keeps a mobile switch fallback when the native menu item is unavailable', () => {
-    const menu = readFileSync(menuModule, 'utf8')
+    const menu = sourceText(menuModule)
     expect(menu).toMatch(
       /import\.meta\.glob<AvatarMenuPlugin>\('\.\/continue-to-mobile\.ts'/u,
     )
@@ -677,25 +668,16 @@ describe('WasalX native navigation registration', () => {
   })
 
   test('suppresses the fallback only while the native mobile switch is visible', async () => {
-    const directory = mkdtempSync(join(process.cwd(), 'wasalx-avatar-'))
-    try {
-      // Vite discovers the native plugin as a sibling in an installed package.
-      const installedMenu = join(directory, 'wasalx-mobile.ts')
-      const nativeMenu = join(directory, 'continue-to-mobile.ts')
-      copyFileSync(menuModule, installedMenu)
-      writeFileSync(nativeMenu, 'export default {}\n')
+    const installedMenu = './stubs/wasalx-mobile.ts'
+    const nativeMenu = './stubs/continue-to-mobile.ts'
+    const { default: menu } = await import(installedMenu)
+    const { default: native }: { default: { show?: () => boolean } } =
+      await import(nativeMenu)
 
-      const { default: menu } = await import(installedMenu)
-      const { default: native }: { default: { show?: () => boolean } } =
-        await import(nativeMenu)
-
-      expect(menu.show?.()).toBe(false)
-      native.show = () => false
-      expect(menu.show?.()).toBe(true)
-      native.show = () => true
-      expect(menu.show?.()).toBe(false)
-    } finally {
-      rmSync(directory, { recursive: true, force: true })
-    }
+    expect(menu.show?.()).toBe(false)
+    native.show = () => false
+    expect(menu.show?.()).toBe(true)
+    native.show = () => true
+    expect(menu.show?.()).toBe(false)
   })
 })

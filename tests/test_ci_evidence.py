@@ -177,9 +177,376 @@ class Evidence(unittest.TestCase):
             with (
                 patch.dict("os.environ", GITHUB_JOB=job),
                 patch.object(Path, "read_bytes", return_value=timings),
-                patch("subprocess.run") as run,
+                patch("subprocess.Popen") as run,
             ):
+                process = run.return_value.__enter__.return_value
+                process.returncode = 0
                 api["run"]("node", "--test")
-                run.assert_called_once_with(
-                    ("node", "--test"), check=True, timeout=seconds
+                run.assert_called_once_with(("node", "--test"), start_new_session=True)
+
+                process.wait.assert_called_once_with(timeout=seconds + 5)
+
+    def test_limits(self):
+        from datetime import date, timedelta
+
+        today = date(2026, 12, 15)
+        sample = {"measured_at": str(today - timedelta(days=35)), "p95_minutes": 2.1}
+        check = api["check_limit"]
+        check("job", 4, sample, today)
+        check("job", 3, {**sample, "p95_minutes": 0.1}, today)
+        for limit, row in [
+            (3, None),
+            (0, sample),
+            (None, sample),
+            (False, sample),
+            (5, sample),
+            (3, {**sample, "p95_minutes": 0}),
+            (3, {**sample, "measured_at": str(today - timedelta(days=36))}),
+        ]:
+            with (
+                self.subTest(limit=limit, row=row),
+                self.assertRaisesRegex(ValueError, "job"),
+            ):
+                check("job", limit, row, today)
+
+    def test_unit_fixtures_and_waits(self):
+        check = api["check_fixture"]
+        for file in ("tests/sample.test.ts", "tests/fixtures/helper.ts"):
+            check(file, "const value = 42", True)
+            for source in (
+                "import 'node:fs'",
+                "import('http')",
+                "new Date()",
+                "Date.now()",
+                "import 'playwright'",
+                "fetch('/api')",
+                "import 'pg'",
+            ):
+                with (
+                    self.subTest(file=file, source=source),
+                    self.assertRaises(ValueError),
+                ):
+                    check(file, source, True)
+        for wait in (
+            "sleep " + "1",
+            "time.sle" + "ep(1)",
+            "waitFor" + "Timeout(1)",
+            "set" + "Timeout(done, 10)",
+        ):
+            with self.assertRaises(ValueError):
+                check("tests/integration", wait, False)
+
+    def test_full_file_wall(self):
+        import json
+
+        now = 0
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            file = directory / "sample.test.mjs"
+            file.write_text("import 'node:test'")
+
+            def lifecycle(*args, **kwargs):
+                nonlocal now
+                self.assertEqual(args[0][-1], str(file))
+                now += 3  # import
+                now += 5  # transform and collection
+                now += 7  # fixture setup
+                now += 11  # execution
+                (directory / "node.jsonl").write_text(
+                    "".join(
+                        json.dumps(["test", status]) + "\n"
+                        for status in ("registered", "passed")
+                    )
                 )
+                now += 13  # teardown after the terminal result
+
+            wall = {}
+            with (
+                patch("time.monotonic", side_effect=lambda: now),
+                patch("subprocess.Popen") as launch,
+            ):
+                process = launch.return_value.__enter__.return_value
+                process.returncode = 0
+                process.wait.side_effect = lambda **kwargs: lifecycle(
+                    launch.call_args.args[0]
+                )
+                api["collect"]({"node": {str(file)}}, directory, wall)
+            self.assertEqual(wall, {str(file): 39})
+
+    def test_hang_names_file(self):
+        import signal
+        import sys
+        import os
+
+        with (
+            patch.dict(
+                api["run"].__globals__,
+                runner_limit=lambda: ("checks", 1),
+                DIAGNOSTIC_GRACE=1,
+            ),
+            patch("os.killpg", wraps=os.killpg) as kill,
+            self.assertRaisesRegex(TimeoutError, "hang after 2s in stuck.test.ts"),
+        ):
+            api["run"](
+                sys.executable, "-c", "import signal; signal.pause()", "stuck.test.ts"
+            )
+        kill.assert_called_once_with(kill.call_args.args[0], signal.SIGKILL)
+
+    def test_compare_candidate(self):
+        plan = {"ruby": {"sample.rb"}}
+        ids = ["sample.rb::a", "sample.rb::b"]
+        base = {
+            "context": [],
+            "legs": {
+                "ruby": {"ids": ids, "results": [[name, "passed"] for name in ids]}
+            },
+        }
+        candidate = copy.deepcopy(base)
+        leg = candidate["legs"]["ruby"]
+        leg["ids"].reverse()
+        api["compare_reports"](base, candidate, [], plan)
+        leg["ids"][0] = leg["results"][1][0] = "sample.rb::other"
+        with self.assertRaisesRegex(ValueError, "candidate ids"):
+            api["compare_reports"](base, candidate, [], plan)
+
+    def test_runtime_guard_before_unit_and_fixture_import(self):
+        import subprocess
+
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            guard = directory / "guard.mjs"
+            guard.write_text(api["NODE_UNIT"])
+            entry = directory / "unit.mjs"
+            helper = directory / "fixture.mjs"
+            for source in (
+                "import 'node:fs/promises'",
+                "import 'node:http'",
+                "import 'node:sqlite'",
+                "globalThis['fetch']()",
+                "Date.now()",
+                "set" + "Timeout(()=>{},5)",
+            ):
+                for fixture in (True, False):
+                    helper.write_text(source)
+                    entry.write_text("import './fixture.mjs'" if fixture else source)
+                    result = subprocess.run(
+                        ["node", f"--import={guard}", str(entry)],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    with self.subTest(source=source, fixture=fixture):
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("Error: Unit isolation:", result.stderr)
+
+    def test_wall_coverage_and_phases(self):
+        check = api["check_wall"]
+        plan = {"node": {"a", "b"}}
+        check({"a": 1, "b": 2}, plan)
+        for wall in (
+            {"a": 1},
+            {"a": 1, "b": 0},
+            {"a": 1, "b": float("inf")},
+            {"a": 1, "b": 1, "c": 1},
+        ):
+            with self.assertRaises(ValueError):
+                check(wall, plan)
+        job = {
+            "created_at": "2026-01-01T00:00:00Z",
+            "started_at": "2026-01-01T00:00:02Z",
+            "steps": [
+                {
+                    "name": "Lint GitHub Actions workflows",
+                    "started_at": "2026-01-01T00:00:07Z",
+                    "conclusion": "success",
+                }
+            ],
+            "completed_at": "2026-01-01T00:00:17Z",
+        }
+        self.assertEqual(
+            api["phases"](job), {"queue": 2, "setup": 5, "run": 10, "feedback": 17}
+        )
+
+    def test_hung_test_names_id(self):
+        import subprocess
+
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            reporter = directory / "reporter.mjs"
+            reporter.write_text(api["NODE"])
+            path = directory / "hang.test.mjs"
+            path.write_text("""import test from 'node:test'
+test('blocked fixture', async t => {
+  const {port1, port2} = new MessageChannel()
+  t.after(() => {port1.close();port2.close()})
+  port1.on('message', () => {})
+  await new Promise(() => {})
+})""")
+            with (
+                patch.dict(api["run"].__globals__, runner_limit=lambda: ("checks", 1)),
+                (directory / "stderr").open("w+") as errors,
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    api["run"](
+                        "node",
+                        "--test",
+                        "--test-timeout=1000",
+                        f"--test-reporter={reporter}",
+                        str(path),
+                        stderr=errors,
+                    )
+                errors.seek(0)
+                message = errors.read()
+                self.assertIn("hang.test.mjs::blocked fixture", message)
+                self.assertIn("timed out", message)
+
+    def test_ruby_watchdog_reports_active_id(self):
+        import os
+        import subprocess
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "tests").mkdir()
+            guard = root / "guard.rb"
+            guard.write_text(api["RUBY"])
+            file = "tests/hang-test.rb"
+            (root / file).write_text("""require 'minitest/autorun'
+class Hang < Minitest::Test
+  def test_blocked
+    loop { Thread.pass }
+  end
+end
+""")
+            with (
+                patch.dict(api["run"].__globals__, runner_limit=lambda: ("checks", 1)),
+                (root / "stderr").open("w+") as errors,
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    api["run"](
+                        "ruby",
+                        f"-r{guard}",
+                        file,
+                        cwd=root,
+                        stderr=errors,
+                        env=dict(
+                            os.environ, RUBY_LIMIT="1", RUBY_EVENTS=str(root / "events")
+                        ),
+                    )
+                errors.seek(0)
+                self.assertIn(
+                    "Hang in tests/hang-test.rb::Hang#test_blocked", errors.read()
+                )
+
+    def test_new_workflows_require_limits(self):
+        import subprocess
+        from contextlib import chdir
+
+        with TemporaryDirectory() as temp, chdir(temp):
+            subprocess.run(["git", "init", "-q"], check=True)
+            path = Path(".github/workflows/new.yaml")
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                "jobs:\n  local:\n    runs-on: ubuntu-latest\n  remote:\n    uses: org/repo/workflow@main\n"
+            )
+            subprocess.run(["git", "add", str(path)], check=True)
+            limits = api["workflow_limits"]()
+            self.assertEqual(limits, {str(path): {"local": None}})
+        with self.assertRaisesRegex(ValueError, "local"):
+            api["validate_limits"](limits)
+
+    def test_ruby_classification(self):
+        classify = api["ruby_unit"]
+        self.assertTrue(classify("tests/portal-upload-expiry-test.rb"))
+        for name in ("example-native.rb", "new-contract.rb"):
+            self.assertFalse(classify(name))
+        with self.assertRaisesRegex(ValueError, "unclassified"):
+            classify("tests/other.rb")
+
+    def test_ruby_guard(self):
+        import subprocess
+        import os
+
+        cases = [
+            "YAML.load_file('missing')",
+            "JSON.load_file('missing')",
+            "FileUtils.touch('probe')",
+            "Tempfile.new('probe')",
+            "Open3.capture3('true')",
+            "Net::HTTP.get('localhost', '/')",
+            "Socket.tcp('localhost', 1)",
+            "`true`",
+            "open('missing')",
+            "fork { exit! }",
+            "DateTime.now",
+        ]
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "tests").mkdir()
+            guard = root / "guard.rb"
+            guard.write_text(api["RUBY"])
+            file = "tests/probe-test.rb"
+            for source in cases:
+                with self.subTest(source=source, layer="static"):
+                    with self.assertRaisesRegex(ValueError, "unit isolation"):
+                        api["check_fixture"](file, source, True)
+                (root / file).write_text(
+                    "%w[yaml tempfile fileutils open3 net/http socket date].each { |lib| require lib }\nwarn 'fixture ready'\n"
+                    + source
+                )
+                with self.subTest(source=source, layer="runtime"):
+                    result = subprocess.run(
+                        ["ruby", f"-r{guard}", file],
+                        cwd=root,
+                        env=dict(
+                            os.environ, RUBY_EVENTS=str(root / "events"), RUBY_LIMIT="5"
+                        ),
+                        text=True,
+                        capture_output=True,
+                        timeout=8,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("fixture ready", result.stderr)
+                    self.assertIn("Unit isolation:", result.stderr)
+
+    def test_vitest_guard_before_fixture_import(self):
+        import subprocess
+
+        components = api["COMPONENTS"]
+        with TemporaryDirectory(dir=components) as temp:
+            root = Path(temp)
+            (root / "fixture.ts").write_text("import 'node:fs'")
+            (root / "probe.test.ts").write_text("import './fixture'")
+            config = root / "vitest.config.ts"
+            config.write_text(f"""import config from '../vitest.config'
+export default {{ ...config, test: {{ ...config.test, include: ['{root.name}/probe.test.ts'] }} }}
+""")
+            result = subprocess.run(
+                [
+                    "node",
+                    "node_modules/vitest/vitest.mjs",
+                    "run",
+                    "--config",
+                    str(config.resolve()),
+                ],
+                cwd=components,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Unit isolation: node:fs", result.stderr)
+
+    def test_collect_preloads_node_unit_guard(self):
+        with TemporaryDirectory(dir=".") as temp:
+            directory = Path(temp).resolve()
+            file = directory / "unit.test.mjs"
+            file.write_text("""import test from 'node:test'
+import assert from 'node:assert/strict'
+test('guarded', async () => {
+  await assert.rejects(import('node:fs'), /Unit isolation: node:fs/)
+})
+""")
+            name = file.relative_to(Path.cwd()).as_posix()
+            report = api["collect"]({"node": {name}}, directory)["node"]
+            self.assertEqual(report["ids"], [name + "::guarded"])
+            self.assertEqual(report["results"], [[name + "::guarded", "passed"]])
