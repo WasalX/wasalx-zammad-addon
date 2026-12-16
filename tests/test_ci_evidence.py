@@ -862,6 +862,93 @@ class Cost(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         report([record], context, legs, name, False)
 
+    def test_reference_gap_ledger_requires_owner_and_unexpired_due(self):
+        import contextlib
+        import io
+        import json
+
+        policy = json.loads(Path(api["BUDGETS"]).read_text())
+        for name, cohort in policy["cohorts"].items():
+            with self.subTest(cohort=name):
+                refs = [g for g in cohort["gaps"] if g["code"] == "reference_gap"]
+                self.assertEqual(len(refs), 1)
+                self.assertTrue(refs[0]["owner"].strip())
+                self.assertIs(refs[0]["open"], True)
+                api["date"].fromisoformat(refs[0]["due"])
+
+        context = ["repo", "sha", "ref", "13", "1", "tree", "base", "head"]
+        legs = {"ruby": {self.path}}
+        test = self.path + "::test"
+        record = dict(
+            context=context,
+            legs={"ruby": dict(ids=[test], results=[[test, "passed"]])},
+            wall={self.path: 10},
+            python={"tests/test_a.py": 1},
+        )
+        cohort = policy["cohorts"]["full"]
+        profile = dict(cohort["profile"], toolchain="new-toolchain")
+        cohort["profile"] = profile
+        cohort["history"] = [
+            dict(
+                run_id="1",
+                date="2026-10-01",
+                attempt=1,
+                source="main",
+                success=True,
+                cached=False,
+                profile=dict(profile, toolchain="old-toolchain"),
+                files={self.path: 10, "tests/test_a.py": 1},
+            ),
+            dict(
+                run_id="2",
+                date="2026-12-14",
+                attempt=1,
+                source="main",
+                success=True,
+                cached=False,
+                profile=profile.copy(),
+                files={self.path: 10, "tests/test_a.py": 1},
+            ),
+            dict(
+                run_id="3",
+                date="2026-12-15",
+                attempt=1,
+                source="main",
+                success=True,
+                cached=False,
+                profile=profile.copy(),
+                files={self.path: 10, "tests/test_a.py": 1},
+            ),
+        ]
+        cohort["healthy_run"] = "999"
+        cohort["previous_run"] = "3"
+
+        def read(*args):
+            if args[0] == "show":
+                return json.dumps(policy)
+            if args[0] == "ls-tree":
+                return "new-toolchain"
+            if args[0] == "ls-files":
+                return "tests/test_a.py"
+            return self.path
+
+        clock = Mock()
+        clock.now.return_value.date.return_value = self.today
+        report = api["cost_report"]
+        with (
+            patch.dict(report.__globals__, git=read, datetime=clock),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(report([record], context, legs, "full", False), 0)
+            for gap in cohort["gaps"]:
+                if gap["code"] == "reference_gap":
+                    gap["due"] = "2026-12-14"
+            self.assertEqual(report([record], context, legs, "full", False), 1)
+            cohort["gaps"] = [g for g in cohort["gaps"] if g["code"] != "reference_gap"]
+            self.assertEqual(report([record], context, legs, "full", False), 1)
+            cohort["healthy_run"] = "1"
+            self.assertEqual(report([record], context, legs, "full", False), 0)
+
     def test_workflow_confirmation_is_conditional(self):
         workflow = Path(".github/workflows/ci.yml").read_text()
         confirmation = workflow.split("\n  confirmation:\n")[1].split("\n  ci-gate:\n")[
@@ -891,7 +978,7 @@ class Monitoring(unittest.TestCase):
 
         self.routes = json.loads(Path(".github/ci-evidence/routes.json").read_text())
         self.assertEqual(
-            list(self.routes["rules"]),
+            self.routes["required"],
             [
                 "ci.pr_feedback",
                 "ci.job_wait",
@@ -902,13 +989,17 @@ class Monitoring(unittest.TestCase):
                 "ci.low_reduction_ratio",
             ],
         )
+        self.assertEqual(
+            list(self.routes["rules"]),
+            [*self.routes["required"], "ci.drift"],
+        )
         self.assertEqual(set(self.routes["rules"].values()), {"synthetic:Delivery"})
         self.assertEqual(self.routes["healthy_llm_turns"], 0)
         self.assertEqual(self.routes["review"]["window_days"], 30)
         self.now = datetime.fromisoformat("2026-12-15T12:00:00+00:00")
         self.rows = [
             dict(id=name, status="PASS", complete=True, evidence="", metrics={})
-            for name in self.routes["rules"]
+            for name in self.routes["required"]
         ]
         self.feedback = self.rows[0]["metrics"]
         self.feedback.update(
@@ -1043,6 +1134,206 @@ class Monitoring(unittest.TestCase):
         self.assertEqual(self.evaluate(), 0)
         self.assertEqual(self.sent[-1][1], ("ci.shard_skew", "rebalance"))
 
+    def test_drift_route_delivers_deduplicates_and_recovers(self):
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(self.sent, [])
+        drift_row = dict(
+            id="ci.drift",
+            status="WARN",
+            complete=True,
+            evidence="cumulative drift",
+            metrics={"conditions": ["critical_path", "shared_runner"]},
+        )
+        self.rows.append(drift_row)
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(self.sent, [("synthetic:Delivery", ("ci.drift", "WARN"))])
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(len(self.sent), 1)
+        drift_row["status"] = "PASS"
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(len(self.sent), 1)
+        drift_row["status"] = "WARN"
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(len(self.sent), 2)
+        drift_row["complete"] = False
+        self.assertEqual(self.evaluate(), 2)
+        drift_row.update(complete=True, status="FAIL")
+        self.assertEqual(self.evaluate(1), 1)
+        self.assertEqual(self.sent[-1], ("synthetic:Delivery", ("ci.drift", "FAIL")))
+
+    def test_sink_non_os_exception_and_malformed_state_map_to_exit_two(self):
+        import json
+
+        self.feedback.update(p50_seconds=60, p50_breach=True)
+        raised = []
+
+        def flaky_sink(route, event):
+            if route == "synthetic:Delivery":
+                raise RuntimeError("delivery boom")
+            raised.append((route, event))
+            return True
+
+        self.assertEqual(
+            api["monitor"](
+                self.routes,
+                json.dumps(self.report),
+                0,
+                self.now,
+                True,
+                self.state,
+                flaky_sink,
+            ),
+            2,
+        )
+        self.assertIn(("ci.pr_feedback", "p50"), self.state["unsent"])
+        self.assertIn(("ci.pr_feedback", "p50"), self.state["active"])
+        self.assertIn(("synthetic:alternate", ("monitor", "delivery")), raised)
+
+        def double_crash_sink(route, event):
+            raise ValueError("all sinks down")
+
+        state_both = {}
+        self.assertEqual(
+            api["monitor"](
+                self.routes,
+                json.dumps(self.report),
+                0,
+                self.now,
+                True,
+                state_both,
+                double_crash_sink,
+            ),
+            2,
+        )
+        self.assertIn(("ci.pr_feedback", "p50"), state_both["unsent"])
+        self.assertIn(("monitor", "delivery"), state_both["unsent"])
+
+        for bad_state in (
+            {"repo": "other/repo"},
+            {"repo": self.routes["repo"], "active": "not-a-list"},
+            {"repo": self.routes["repo"], "unsent": [["only-one"]]},
+            {"repo": self.routes["repo"], "active": [[1, 2]]},
+            {"repo": self.routes["repo"], "declared": "not-a-list"},
+        ):
+            with self.subTest(bad_state=bad_state):
+                sent = []
+                state = copy.deepcopy(bad_state)
+                code = api["monitor"](
+                    self.routes,
+                    json.dumps(self.report),
+                    0,
+                    self.now,
+                    True,
+                    state,
+                    lambda route, event: sent.append((route, event)) or True,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn(("synthetic:Delivery", ("ci.pr_feedback", "p50")), sent)
+                self.assertIn(("synthetic:alternate", ("monitor", "state")), sent)
+                self.assertIn(("ci.pr_feedback", "p50"), state["active"])
+                self.assertIn(("monitor", "state"), state["active"])
+
+    def test_synthetic_monitor_cli_faults_exit_two(self):
+        import contextlib
+        import io
+        import json
+        import os
+        import subprocess
+        import sys
+
+        self.feedback.update(p50_seconds=60, p50_breach=True)
+        now = api["datetime"].now(api["timezone"].utc)
+        self.report["generated_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        payload = json.dumps(self.report).encode()
+        env = dict(os.environ, MONITOR_HEARTBEAT="ok")
+        with TemporaryDirectory() as temp:
+            state_path = Path(temp) / "state.json"
+            for corrupt in (b"{", b"[]", b"\xff", b'{"repo":"other/repo"}'):
+                with self.subTest(corrupt=corrupt):
+                    state_path.write_bytes(corrupt)
+                    proc = subprocess.run(
+                        [
+                            sys.executable,
+                            "-I",
+                            "-B",
+                            ".github/actions/ci-evidence.py",
+                            "monitor",
+                            "0",
+                            str(state_path),
+                        ],
+                        input=payload,
+                        capture_output=True,
+                        env=env,
+                        timeout=10,
+                    )
+                    self.assertEqual(proc.returncode, 2, proc.stderr.decode())
+                    out = json.loads(proc.stdout.decode())
+                    self.assertEqual(out["exit"], 2)
+                    delivered = {
+                        (d["route"], d["id"], d["condition"]) for d in out["deliveries"]
+                    }
+                    self.assertIn(
+                        ("synthetic:Delivery", "ci.pr_feedback", "p50"), delivered
+                    )
+                    self.assertIn(
+                        ("synthetic:alternate", "monitor", "state"), delivered
+                    )
+                    saved = json.loads(state_path.read_text())
+                    self.assertIn(["ci.pr_feedback", "p50"], saved["active"])
+
+            state_path.write_text(
+                json.dumps(
+                    dict(
+                        repo=self.routes["repo"],
+                        active=[["ci.pr_feedback", "p50"]],
+                        unsent=[["ci.drift", "WARN"]],
+                    )
+                )
+            )
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    ".github/actions/ci-evidence.py",
+                    "monitor",
+                    "not-an-int",
+                    str(state_path),
+                ],
+                input=payload,
+                capture_output=True,
+                env=env,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 2, proc.stderr.decode())
+            out = json.loads(proc.stdout.decode())
+            self.assertEqual(out["exit"], 2)
+            self.assertIn(["ci.pr_feedback", "p50"], out["state"]["active"])
+            delivered = {
+                (d["route"], d["id"], d["condition"]) for d in out["deliveries"]
+            }
+            self.assertIn(("synthetic:alternate", "monitor", "invalid"), delivered)
+            self.assertIn(("synthetic:Delivery", "ci.drift", "WARN"), delivered)
+
+            buf = io.StringIO()
+            sink_state = Path(temp) / "sink-state.json"
+
+            def crash_sink(route, event):
+                raise RuntimeError("non-os sink error")
+
+            with contextlib.redirect_stdout(buf):
+                code = api["synthetic_monitor"](
+                    args=["0", str(sink_state)],
+                    raw=payload,
+                    now=now,
+                    heartbeat=True,
+                    send=crash_sink,
+                )
+            self.assertEqual(code, 2)
+            saved = json.loads(sink_state.read_text())
+            self.assertIn(["ci.pr_feedback", "p50"], saved["unsent"])
+            self.assertIn(["ci.pr_feedback", "p50"], saved["active"])
+
 
 class Optimization(unittest.TestCase):
     def test_split_and_rename_debt(self):
@@ -1068,7 +1359,19 @@ class Optimization(unittest.TestCase):
             self.assertEqual(result["costs"][key]["previous"]["seconds"], 2)
         self.assertEqual(fixed, {"old": 10, "control": 2})
         shared = check(dict(current, control=3))
-        self.assertEqual(shared["alerts"], ["shared_runner"])
+        self.assertEqual(
+            shared["alerts"],
+            ["critical_path", "file:old", "suite:node", "shared_runner"],
+        )
+        control_only = compare(
+            policy,
+            {"old": 10, "control": 2},
+            {"old": 10, "control": 2},
+            [{"old": 10, "control": 3}],
+            {"node": {"old", "control"}},
+            {"control"},
+        )
+        self.assertEqual(control_only["alerts"], ["shared_runner"])
         policy["relative_percent"] = 40
         self.assertFalse(check(current)["alerts"])
         policy["lineage"] = {}
@@ -1135,3 +1438,97 @@ class Optimization(unittest.TestCase):
         self.assertEqual(
             report(policy, rows[1:], walls, legs, set())["alerts"], ["reference_gap"]
         )
+
+    def test_fixed_reference_exempt_from_history_window_and_toolchain(self):
+        today = api["date"](2026, 12, 15)
+        profile = dict(
+            suite="ci",
+            environment="ubuntu-24.04",
+            runner="github-hosted-x64",
+            toolchain="new-lockfile",
+            workload="full",
+            cache="uncached",
+            parallelism=1,
+        )
+        fixed_row = dict(
+            run_id="1",
+            date="2026-10-01",
+            attempt=1,
+            source="main",
+            success=True,
+            cached=False,
+            profile=dict(profile, toolchain="old-lockfile"),
+            files={"parent": 10, "child": 2},
+        )
+        recent_rows = [
+            dict(
+                run_id="2",
+                date="2026-12-14",
+                attempt=1,
+                source="main",
+                success=True,
+                cached=False,
+                profile=profile.copy(),
+                files={"parent": 11, "child": 2},
+            ),
+            dict(
+                run_id="3",
+                date="2026-12-15",
+                attempt=1,
+                source="main",
+                success=True,
+                cached=False,
+                profile=profile.copy(),
+                files={"parent": 12, "child": 2},
+            ),
+        ]
+        cohort = dict(
+            healthy_run="1",
+            previous_run="3",
+            profile=profile.copy(),
+            absolute_seconds=1,
+            relative_percent=10,
+            minimum_history=2,
+            history=[fixed_row, *recent_rows],
+        )
+        rows = api["comparable_history"](cohort, profile, "4", today)
+        self.assertEqual([r["run_id"] for r in rows], ["2", "3"])
+
+        legs = {"package": {"parent"}, "contracts": {"child"}}
+        walls = [{"parent": 14, "child": 2}]
+        result = api["drift_report"](
+            cohort, rows, walls, legs, {"parent"}, profile=profile, today=today
+        )
+        self.assertNotIn("reference_gap", result["alerts"])
+        self.assertIn("critical_path", result["alerts"])
+        self.assertEqual(result["costs"]["critical_path"]["fixed"]["seconds"], 4)
+        self.assertEqual(result["costs"]["critical_path"]["previous"]["seconds"], 2)
+
+        for key in (
+            "suite",
+            "environment",
+            "runner",
+            "workload",
+            "cache",
+            "parallelism",
+        ):
+            with (
+                self.subTest(key=key),
+                patch.dict(fixed_row["profile"], {key: "other"}),
+            ):
+                gap = api["drift_report"](
+                    cohort, rows, walls, legs, {"parent"}, profile=profile, today=today
+                )
+                self.assertEqual(gap["alerts"], ["reference_gap"])
+
+        with patch.dict(fixed_row, cached=True), self.assertRaises(ValueError):
+            api["drift_report"](
+                cohort, rows, walls, legs, {"parent"}, profile=profile, today=today
+            )
+
+        with patch.dict(recent_rows[1]["profile"], toolchain="old-lockfile"):
+            stale = api["comparable_history"](cohort, profile, "4", today)
+            gap = api["drift_report"](
+                cohort, stale, walls, legs, {"parent"}, profile=profile, today=today
+            )
+            self.assertEqual(gap["alerts"], ["reference_gap"])
