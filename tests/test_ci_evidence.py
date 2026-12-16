@@ -1142,24 +1142,61 @@ class Monitoring(unittest.TestCase):
             status="WARN",
             complete=True,
             evidence="cumulative drift",
-            metrics={"conditions": ["critical_path", "shared_runner"]},
+            metrics={"conditions": ["shared_runner"]},
         )
         self.rows.append(drift_row)
         self.assertEqual(self.evaluate(), 0)
-        self.assertEqual(self.sent, [("synthetic:Delivery", ("ci.drift", "WARN"))])
+        self.assertEqual(
+            self.sent, [("synthetic:Delivery", ("ci.drift", "shared_runner"))]
+        )
         self.assertEqual(self.evaluate(), 0)
         self.assertEqual(len(self.sent), 1)
-        drift_row["status"] = "PASS"
+        # Adding critical_path while shared_runner persists produces a new delivery.
+        drift_row["metrics"] = {"conditions": ["shared_runner", "critical_path"]}
         self.assertEqual(self.evaluate(), 0)
-        self.assertEqual(len(self.sent), 1)
-        drift_row["status"] = "WARN"
+        self.assertEqual(
+            self.sent[-1], ("synthetic:Delivery", ("ci.drift", "critical_path"))
+        )
+        self.assertEqual(len(self.sent), 2)
+        # Standard 7-rule report omitting ci.drift preserves active drift conditions.
+        self.rows.pop()
         self.assertEqual(self.evaluate(), 0)
         self.assertEqual(len(self.sent), 2)
+        self.assertIn(("ci.drift", "shared_runner"), self.state["active"])
+        self.assertIn(("ci.drift", "critical_path"), self.state["active"])
+        # Re-appearing with identical conditions does not spuriously re-alert.
+        self.rows.append(drift_row)
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(len(self.sent), 2)
+        # Resolving only critical_path clears critical_path while keeping shared_runner.
+        drift_row["metrics"] = {"conditions": ["shared_runner"]}
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(self.state["active"], [("ci.drift", "shared_runner")])
+        drift_row["metrics"] = {"conditions": ["shared_runner", "critical_path"]}
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(
+            self.sent[-1], ("synthetic:Delivery", ("ci.drift", "critical_path"))
+        )
+        self.assertEqual(len(self.sent), 3)
+        # Explicit PASS recovers all drift conditions; recurrence re-alerts.
+        drift_row["status"] = "PASS"
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(self.state["active"], [])
+        drift_row["status"] = "WARN"
+        drift_row["metrics"] = {}
+        self.assertEqual(self.evaluate(), 0)
+        self.assertEqual(self.sent[-1], ("synthetic:Delivery", ("ci.drift", "WARN")))
+        drift_row["metrics"] = {"conditions": ["critical_path", "shared_runner"]}
+        self.assertEqual(self.evaluate(), 0)
         drift_row["complete"] = False
         self.assertEqual(self.evaluate(), 2)
         drift_row.update(complete=True, status="FAIL")
         self.assertEqual(self.evaluate(1), 1)
         self.assertEqual(self.sent[-1], ("synthetic:Delivery", ("ci.drift", "FAIL")))
+        # Malformed drift conditions fail closed as monitor/invalid.
+        drift_row.update(status="WARN", metrics={"conditions": "not-a-list"})
+        self.assertEqual(self.evaluate(), 2)
+        self.assertEqual(self.sent[-1], ("synthetic:alternate", ("monitor", "invalid")))
 
     def test_sink_non_os_exception_and_malformed_state_map_to_exit_two(self):
         import json
@@ -1209,7 +1246,6 @@ class Monitoring(unittest.TestCase):
         self.assertIn(("monitor", "delivery"), state_both["unsent"])
 
         for bad_state in (
-            {"repo": "other/repo"},
             {"repo": self.routes["repo"], "active": "not-a-list"},
             {"repo": self.routes["repo"], "unsent": [["only-one"]]},
             {"repo": self.routes["repo"], "active": [[1, 2]]},
@@ -1233,7 +1269,7 @@ class Monitoring(unittest.TestCase):
                 self.assertIn(("ci.pr_feedback", "p50"), state["active"])
                 self.assertIn(("monitor", "state"), state["active"])
 
-    def test_synthetic_monitor_cli_faults_exit_two(self):
+    def test_malformed_state_salvages_same_repo_and_leaves_foreign_intact(self):
         import contextlib
         import io
         import json
@@ -1241,33 +1277,295 @@ class Monitoring(unittest.TestCase):
         import subprocess
         import sys
 
+        fixed_now = "2026-12-15T12:00:00Z"
+        self.report["generated_at"] = fixed_now
+        healthy_payload = json.dumps(self.report).encode()
+        breach_report = copy.deepcopy(self.report)
+        breach_report["findings"][0]["metrics"].update(p50_seconds=60, p50_breach=True)
+        breach_payload = json.dumps(breach_report).encode()
+
+        # (a) Malformed active + valid unsent retries/preserves pending warning on disk.
+        with TemporaryDirectory() as temp:
+            salvage_path = Path(temp) / "salvage-state.json"
+            salvage_path.write_text(
+                json.dumps(
+                    dict(
+                        repo=self.routes["repo"],
+                        active="not-a-list",
+                        unsent=[["ci.drift", "WARN"]],
+                    )
+                )
+            )
+            first_sent = []
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = api["synthetic_monitor"](
+                    args=["--now", fixed_now, "0", str(salvage_path)],
+                    raw=healthy_payload,
+                    heartbeat=True,
+                    send=lambda route, event: (
+                        False
+                        if route == "synthetic:Delivery"
+                        else first_sent.append((route, event)) or True
+                    ),
+                )
+            self.assertEqual(rc, 2)
+            self.assertEqual(
+                json.loads(salvage_path.read_text())["unsent"], [["ci.drift", "WARN"]]
+            )
+            self.assertIn(("synthetic:alternate", ("monitor", "state")), first_sent)
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = api["synthetic_monitor"](
+                    args=["--now", fixed_now, "0", str(salvage_path)],
+                    raw=healthy_payload,
+                    heartbeat=True,
+                )
+            self.assertEqual(rc, 0)
+            delivered = {
+                (d["route"], d["id"], d["condition"])
+                for d in json.loads(buf.getvalue())["deliveries"]
+            }
+            self.assertEqual(delivered, {("synthetic:Delivery", "ci.drift", "WARN")})
+            self.assertEqual(json.loads(salvage_path.read_text())["unsent"], [])
+
+            # (b) One malformed entry inside unsent/active preserves valid siblings.
+            sibling_state = {
+                "repo": self.routes["repo"],
+                "active": [[1, 2], ["ci.pr_feedback", "p50"]],
+                "unsent": [["only-one"], ["ci.drift", "WARN"]],
+            }
+            sibling_sent = []
+            self.assertEqual(
+                api["monitor"](
+                    self.routes,
+                    breach_payload,
+                    0,
+                    self.now,
+                    True,
+                    sibling_state,
+                    lambda route, event: sibling_sent.append((route, event)) or True,
+                ),
+                2,
+            )
+            self.assertIn(("synthetic:Delivery", ("ci.drift", "WARN")), sibling_sent)
+            self.assertIn(("synthetic:alternate", ("monitor", "state")), sibling_sent)
+            self.assertNotIn(
+                ("synthetic:Delivery", ("ci.pr_feedback", "p50")), sibling_sent
+            )
+            self.assertIn(("ci.pr_feedback", "p50"), sibling_state["active"])
+            self.assertEqual(sibling_state["unsent"], [])
+
+            # (c) Foreign-repo state stays intact in memory and byte-identical on disk.
+            foreign_original = {
+                "repo": "other/repo",
+                "active": [["other.rule", "WARN"]],
+                "unsent": [["other.rule", "WARN"]],
+            }
+            foreign_state = copy.deepcopy(foreign_original)
+            foreign_sent = []
+            self.assertEqual(
+                api["monitor"](
+                    self.routes,
+                    breach_payload,
+                    0,
+                    self.now,
+                    True,
+                    foreign_state,
+                    lambda route, event: foreign_sent.append((route, event)) or True,
+                ),
+                2,
+            )
+            self.assertEqual(foreign_state, foreign_original)
+            self.assertIn(
+                ("synthetic:Delivery", ("ci.pr_feedback", "p50")), foreign_sent
+            )
+            self.assertIn(("synthetic:alternate", ("monitor", "state")), foreign_sent)
+            self.assertNotIn(
+                ("synthetic:Delivery", ("other.rule", "WARN")), foreign_sent
+            )
+
+            foreign_bytes = (
+                b'{\n  "repo": "other/repo",\n  "unsent": [["ci.drift", "WARN"]]\n}\n'
+            )
+            foreign_path = Path(temp) / "foreign-state.json"
+            foreign_path.write_bytes(foreign_bytes)
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    ".github/actions/ci-evidence.py",
+                    "monitor",
+                    "--now",
+                    fixed_now,
+                    "0",
+                    str(foreign_path),
+                ],
+                input=breach_payload,
+                capture_output=True,
+                env=dict(os.environ, MONITOR_HEARTBEAT="ok"),
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 2, proc.stderr.decode())
+            out = json.loads(proc.stdout.decode())
+            self.assertEqual(out["exit"], 2)
+            delivered = {
+                (d["route"], d["id"], d["condition"]) for d in out["deliveries"]
+            }
+            self.assertIn(("synthetic:Delivery", "ci.pr_feedback", "p50"), delivered)
+            self.assertIn(("synthetic:alternate", "monitor", "state"), delivered)
+            self.assertNotIn(("synthetic:Delivery", "ci.drift", "WARN"), delivered)
+            self.assertEqual(foreign_path.read_bytes(), foreign_bytes)
+
+    def test_invalid_exit_with_empty_state_preserves_valid_report_breaches(self):
+        import json
+        import os
+        import subprocess
+        import sys
+
         self.feedback.update(p50_seconds=60, p50_breach=True)
-        now = api["datetime"].now(api["timezone"].utc)
-        self.report["generated_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        fixed_now = "2026-12-15T12:00:00Z"
+        self.report["generated_at"] = fixed_now
         payload = json.dumps(self.report).encode()
-        env = dict(os.environ, MONITOR_HEARTBEAT="ok")
+
+        # Empty state + failing sink retains both the fresh p50 breach and monitor/invalid.
+        empty_fail = {}
+        self.assertEqual(
+            api["monitor"](
+                self.routes,
+                payload,
+                "not-an-int",
+                self.now,
+                True,
+                empty_fail,
+                lambda route, event: False,
+            ),
+            2,
+        )
+        self.assertIn(("ci.pr_feedback", "p50"), empty_fail["unsent"])
+        self.assertIn(("monitor", "invalid"), empty_fail["unsent"])
+        self.assertIn(("monitor", "delivery"), empty_fail["unsent"])
+
+        # Empty state + inconsistent integer exit also retains valid report breach.
+        inconsistent_state = {}
+        inconsistent_sent = []
+        self.assertEqual(
+            api["monitor"](
+                self.routes,
+                payload,
+                1,
+                self.now,
+                True,
+                inconsistent_state,
+                lambda route, event: inconsistent_sent.append((route, event)) or True,
+            ),
+            2,
+        )
+        self.assertIn(
+            ("synthetic:Delivery", ("ci.pr_feedback", "p50")), inconsistent_sent
+        )
+        self.assertIn(
+            ("synthetic:alternate", ("monitor", "invalid")), inconsistent_sent
+        )
+
+        # CLI with empty state (no file) + non-integer EXIT delivers and persists both.
+        with TemporaryDirectory() as temp:
+            empty_path = Path(temp) / "empty-state.json"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    ".github/actions/ci-evidence.py",
+                    "monitor",
+                    "--now",
+                    fixed_now,
+                    "not-an-int",
+                    str(empty_path),
+                ],
+                input=payload,
+                capture_output=True,
+                env=dict(os.environ, MONITOR_HEARTBEAT="ok"),
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 2, proc.stderr.decode())
+            out = json.loads(proc.stdout.decode())
+            self.assertEqual(out["exit"], 2)
+            delivered = {
+                (d["route"], d["id"], d["condition"]) for d in out["deliveries"]
+            }
+            self.assertIn(("synthetic:Delivery", "ci.pr_feedback", "p50"), delivered)
+            self.assertIn(("synthetic:alternate", "monitor", "invalid"), delivered)
+            saved_empty = json.loads(empty_path.read_text())
+            self.assertIn(["ci.pr_feedback", "p50"], saved_empty["active"])
+            self.assertIn(["monitor", "invalid"], saved_empty["active"])
+
+    def test_synthetic_monitor_temp_directory_exits_two_with_state_fault(self):
+        import json
+        import os
+        import subprocess
+        import sys
+
+        self.feedback.update(p50_seconds=60, p50_breach=True)
+        fixed_now = "2026-12-15T12:00:00Z"
+        self.report["generated_at"] = fixed_now
+        payload = json.dumps(self.report).encode()
+        with TemporaryDirectory() as temp:
+            dir_state = Path(temp) / "dir-state.json"
+            dir_tmp = dir_state.with_suffix(".json.tmp")
+            dir_tmp.mkdir()
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    ".github/actions/ci-evidence.py",
+                    "monitor",
+                    "--now",
+                    fixed_now,
+                    "0",
+                    str(dir_state),
+                ],
+                input=payload,
+                capture_output=True,
+                env=dict(os.environ, MONITOR_HEARTBEAT="ok"),
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 2, proc.stderr.decode())
+            out = json.loads(proc.stdout.decode())
+            self.assertEqual(out["exit"], 2)
+            delivered = {
+                (d["route"], d["id"], d["condition"]) for d in out["deliveries"]
+            }
+            self.assertIn(("synthetic:Delivery", "ci.pr_feedback", "p50"), delivered)
+            self.assertIn(("synthetic:alternate", "monitor", "state"), delivered)
+            self.assertTrue(dir_tmp.is_dir())
+
+    def test_synthetic_monitor_cli_faults_exit_two(self):
+        import contextlib
+        import io
+        import json
+
+        self.feedback.update(p50_seconds=60, p50_breach=True)
+        fixed_now = "2026-12-15T12:00:00Z"
+        self.report["generated_at"] = fixed_now
+        payload = json.dumps(self.report).encode()
         with TemporaryDirectory() as temp:
             state_path = Path(temp) / "state.json"
-            for corrupt in (b"{", b"[]", b"\xff", b'{"repo":"other/repo"}'):
+            for corrupt in (b"{", b"[]", b"\xff"):
                 with self.subTest(corrupt=corrupt):
                     state_path.write_bytes(corrupt)
-                    proc = subprocess.run(
-                        [
-                            sys.executable,
-                            "-I",
-                            "-B",
-                            ".github/actions/ci-evidence.py",
-                            "monitor",
-                            "0",
-                            str(state_path),
-                        ],
-                        input=payload,
-                        capture_output=True,
-                        env=env,
-                        timeout=10,
-                    )
-                    self.assertEqual(proc.returncode, 2, proc.stderr.decode())
-                    out = json.loads(proc.stdout.decode())
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        rc = api["synthetic_monitor"](
+                            args=["--now", fixed_now, "0", str(state_path)],
+                            raw=payload,
+                            heartbeat=True,
+                        )
+                    self.assertEqual(rc, 2)
+                    out = json.loads(buf.getvalue())
                     self.assertEqual(out["exit"], 2)
                     delivered = {
                         (d["route"], d["id"], d["condition"]) for d in out["deliveries"]
@@ -1281,40 +1579,7 @@ class Monitoring(unittest.TestCase):
                     saved = json.loads(state_path.read_text())
                     self.assertIn(["ci.pr_feedback", "p50"], saved["active"])
 
-            state_path.write_text(
-                json.dumps(
-                    dict(
-                        repo=self.routes["repo"],
-                        active=[["ci.pr_feedback", "p50"]],
-                        unsent=[["ci.drift", "WARN"]],
-                    )
-                )
-            )
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    "-I",
-                    "-B",
-                    ".github/actions/ci-evidence.py",
-                    "monitor",
-                    "not-an-int",
-                    str(state_path),
-                ],
-                input=payload,
-                capture_output=True,
-                env=env,
-                timeout=10,
-            )
-            self.assertEqual(proc.returncode, 2, proc.stderr.decode())
-            out = json.loads(proc.stdout.decode())
-            self.assertEqual(out["exit"], 2)
-            self.assertIn(["ci.pr_feedback", "p50"], out["state"]["active"])
-            delivered = {
-                (d["route"], d["id"], d["condition"]) for d in out["deliveries"]
-            }
-            self.assertIn(("synthetic:alternate", "monitor", "invalid"), delivered)
-            self.assertIn(("synthetic:Delivery", "ci.drift", "WARN"), delivered)
-
+            # Non-OS sink exception maps to exit 2 and retains unsent delivery.
             buf = io.StringIO()
             sink_state = Path(temp) / "sink-state.json"
 
@@ -1325,7 +1590,7 @@ class Monitoring(unittest.TestCase):
                 code = api["synthetic_monitor"](
                     args=["0", str(sink_state)],
                     raw=payload,
-                    now=now,
+                    now=self.now,
                     heartbeat=True,
                     send=crash_sink,
                 )
@@ -1333,6 +1598,17 @@ class Monitoring(unittest.TestCase):
             saved = json.loads(sink_state.read_text())
             self.assertIn(["ci.pr_feedback", "p50"], saved["unsent"])
             self.assertIn(["ci.pr_feedback", "p50"], saved["active"])
+
+            # Invalid --now value fails closed with exit 2.
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = api["synthetic_monitor"](
+                    args=["--now", "not-a-timestamp", "0", str(sink_state)],
+                    raw=payload,
+                    heartbeat=True,
+                )
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(buf.getvalue())["exit"], 2)
 
 
 class Optimization(unittest.TestCase):
