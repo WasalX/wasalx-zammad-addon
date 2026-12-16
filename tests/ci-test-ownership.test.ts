@@ -391,7 +391,7 @@ test('Tier 2 builds, typechecks and tests sidebar integration on every main push
   )
 })
 
-const policyPin = '0c415b795f020aa7d1a088e6be3324c66766b3fb'
+const policyPin = '9e616d77d46c157c2baa8de39f69f909fae26f43'
 const readOnly = { contents: 'read' }
 const writePR = { ...readOnly, 'pull-requests': 'write' }
 const writeLanes = { ...writePR, actions: 'write' }

@@ -2,7 +2,7 @@
 
 `WasalX/wasalx-zammad-addon` calls the shared reusable PR and lane policy workflows
 from `OpsTechs3-Platform/ci-workflows` pinned at commit
-`0c415b795f020aa7d1a088e6be3324c66766b3fb`, using the repository token on
+`9e616d77d46c157c2baa8de39f69f909fae26f43`, using the repository token on
 GitHub-hosted runners and zero `pull_request_target` triggers.
 
 1. [Sync preset labels](workflows/label-sync.yml) runs daily and on manual
