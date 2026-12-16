@@ -13,4 +13,4 @@ jobs:
     permissions:
       contents: read
       issues: write
-    uses: OpsTechs3-Platform/ci-workflows/.github/workflows/label-sync.yml@0c415b795f020aa7d1a088e6be3324c66766b3fb
+    uses: OpsTechs3-Platform/ci-workflows/.github/workflows/label-sync.yml@9e616d77d46c157c2baa8de39f69f909fae26f43
