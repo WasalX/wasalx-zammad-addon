@@ -769,26 +769,49 @@ def amount(value):
     return Decimal(str(value))
 
 
+GAP_CODES = ("recent_gap", "conflict_gap", "attribution_gap", "reference_gap")
+
+
+def trusted_history_row(row, seen, today=None):
+    day = date.fromisoformat(row["date"])
+    if (
+        row["source"] not in ("main", "paired_base")
+        or row["success"] is not True
+        or row["cached"] is not False
+        or type(row["attempt"]) is not int
+        or row["attempt"] != 1
+        or not re.fullmatch("[1-9][0-9]*", row["run_id"])
+        or row["run_id"] in seen
+        or (today is not None and day > today)
+    ):
+        raise ValueError("Untrusted comparison")
+    return day
+
+
 def comparable_history(policy, profile, run, today):
     rows = []
     seen = {run}
     for row in policy["history"]:
-        day = date.fromisoformat(row["date"])
-        if (
-            row["source"] not in ("main", "paired_base")
-            or row["success"] is not True
-            or row["cached"] is not False
-            or type(row["attempt"]) is not int
-            or row["attempt"] != 1
-            or not re.fullmatch("[1-9][0-9]*", row["run_id"])
-            or row["run_id"] in seen
-            or day > today
-        ):
-            raise ValueError("Untrusted comparison")
+        day = trusted_history_row(row, seen, today)
         seen.add(row["run_id"])
         if policy["profile"] == row["profile"] == profile and (today - day).days <= 35:
             rows.append(row)
     return rows
+
+
+def protected_gaps(policy):
+    gaps = {}
+    for gap in policy["gaps"]:
+        code = gap["code"]
+        if (
+            code in gaps
+            or code not in GAP_CODES
+            or not gap["owner"].strip()
+            or gap["open"] is not True
+        ):
+            raise ValueError("Invalid protected gap")
+        gaps[code] = date.fromisoformat(gap["due"])
+    return gaps
 
 
 def cost_decision(
@@ -831,17 +854,7 @@ def cost_decision(
                 warnings.append("attribution_gap")
         if ceiling[0] != ceiling[1] or regression[0] != regression[1]:
             warnings.append("conflict_gap")
-    gaps = {}
-    for gap in policy["gaps"]:
-        code = gap["code"]
-        if (
-            code in gaps
-            or code not in ("recent_gap", "conflict_gap", "attribution_gap")
-            or not gap["owner"].strip()
-            or gap["open"] is not True
-        ):
-            raise ValueError("Invalid protected gap")
-        gaps[code] = date.fromisoformat(gap["due"])
+    gaps = protected_gaps(policy)
     for code in warnings:
         if code not in gaps:
             failures.append("missing_" + code)
@@ -943,23 +956,61 @@ def drift(policy, fixed, previous, walls, legs, controls, recent=()):
         if path in previous and amount(previous[path]) and all(path in w for w in walls)
     ]
     if ratios and median(ratios) > relative:
-        alerts = ["shared_runner"]
+        alerts.append("shared_runner")
     return dict(costs=costs, alerts=alerts, control_count=len(ratios))
 
 
-def drift_report(cohort, rows, walls, legs, changed):
+def same_reference_profile(left, right):
+    if (
+        not isinstance(left, dict)
+        or not isinstance(right, dict)
+        or not isinstance(left.get("toolchain"), str)
+        or not left["toolchain"].strip()
+        or not isinstance(right.get("toolchain"), str)
+        or not right["toolchain"].strip()
+    ):
+        return False
+    return {k: v for k, v in left.items() if k != "toolchain"} == {
+        k: v for k, v in right.items() if k != "toolchain"
+    }
+
+
+def fixed_reference(cohort, rows, profile=None, today=None):
+    fixed = cohort.get("healthy_run")
+    if not fixed:
+        return None
+    for row in rows:
+        if row["run_id"] == fixed:
+            return row["files"]
+    target = profile if profile is not None else cohort.get("profile")
+    if target is None:
+        return None
+    seen = set()
+    match = None
+    for row in cohort.get("history", ()):
+        trusted_history_row(row, seen, today)
+        seen.add(row["run_id"])
+        if row["run_id"] == fixed:
+            match = row
+    if match is not None and same_reference_profile(match.get("profile"), target):
+        return match["files"]
+    return None
+
+
+def drift_report(cohort, rows, walls, legs, changed, profile=None, today=None):
     by_id = {r["run_id"]: r["files"] for r in rows}
     fixed = cohort.get("healthy_run")
     previous = cohort.get("previous_run")
+    fixed_files = fixed_reference(cohort, rows, profile, today)
     if (
-        fixed not in by_id
+        fixed_files is None
         or previous not in by_id
         or len(rows) < cohort["minimum_history"]
     ):
         return dict(alerts=["reference_gap"], fixed=fixed, previous=previous)
     result = drift(
         cohort,
-        by_id[fixed],
+        fixed_files,
         by_id[previous],
         walls,
         legs,
@@ -1045,7 +1096,18 @@ def cost_report(
         )
         for path in sorted(walls[0])
     ]
-    trend = drift_report(cohort, rows, walls, legs, changed)
+    trend = drift_report(
+        cohort, rows, walls, legs, changed, profile=profile, today=today
+    )
+    gaps = protected_gaps(cohort)
+    drift_failures = []
+    if "reference_gap" in trend["alerts"]:
+        if "reference_gap" not in gaps:
+            drift_failures.append("missing_reference_gap")
+        elif today > gaps["reference_gap"]:
+            drift_failures.append("expired_reference_gap")
+    if drift_failures:
+        trend["failures"] = drift_failures
     if trend["alerts"]:
         print(
             "::warning::" + json.dumps(dict(id="ci.drift", conditions=trend["alerts"]))
@@ -1053,9 +1115,8 @@ def cost_report(
     trigger = any(m["trigger"] for m in metrics)
     if len(records) == 2 and not trigger:
         raise ValueError("Unplanned confirmation")
-    code = (
-        1 if any(m["exit"] == 1 for m in metrics) else 3 if trigger and primary else 0
-    )
+    failed = bool(drift_failures) or any(m["exit"] == 1 for m in metrics)
+    code = 1 if failed else 3 if trigger and primary else 0
     print(
         json.dumps(
             dict(
@@ -1240,7 +1301,27 @@ def unique_object(pairs):
     return obj
 
 
-def conditions(routes, raw, code, now):
+ISO_UTC = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z"
+
+
+def parse_utc_timestamp(value):
+    if not isinstance(value, str) or not re.fullmatch(ISO_UTC, value):
+        raise ValueError("invalid UTC timestamp")
+    return datetime.fromisoformat(value[:-1] + "+00:00")
+
+
+def drift_conditions(metrics):
+    if "conditions" not in metrics:
+        return ()
+    items = metrics["conditions"]
+    if not isinstance(items, list) or not all(
+        isinstance(item, str) and item.strip() for item in items
+    ):
+        raise ValueError("invalid drift conditions")
+    return tuple(dict.fromkeys(items))
+
+
+def report_conditions(routes, raw, now):
     doc = json.loads(
         raw.decode("utf-8") if isinstance(raw, bytes) else raw,
         object_pairs_hook=unique_object,
@@ -1251,15 +1332,11 @@ def conditions(routes, raw, code, now):
         type(doc["schema_version"]) is not int
         or doc["schema_version"] != 1
         or doc["repo"] != routes["repo"]
-        or not re.fullmatch(
-            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z",
-            stamp,
-        )
         or type(doc["complete"]) is not bool
         or not isinstance(doc["findings"], list)
     ):
         raise ValueError("invalid envelope")
-    age = (now - datetime.fromisoformat(stamp[:-1] + "+00:00")).total_seconds()
+    age = (now - parse_utc_timestamp(stamp)).total_seconds()
     if not 0 <= age <= 3600 * routes["max_age_hours"]:
         raise ValueError("stale report")
     ids = set()
@@ -1288,9 +1365,19 @@ def conditions(routes, raw, code, now):
         ids.add(key)
         if status == "DECLARED":
             declared.append(key)
-        if status == "FAIL" or (status == "WARN" and key in routes["rules"]):
-            events.add((key, status))
         failed |= status == "FAIL"
+        if key == "ci.drift":
+            drift_items = drift_conditions(metrics)
+            if status == "FAIL":
+                events.add((key, "FAIL"))
+                events.update((key, c) for c in drift_items)
+            elif status == "WARN":
+                if drift_items:
+                    events.update((key, c) for c in drift_items)
+                else:
+                    events.add((key, "WARN"))
+        elif status == "FAIL" or (status == "WARN" and key in routes["rules"]):
+            events.add((key, status))
         if key == "ci.pr_feedback":
             events.update((key, c) for c in feedback_conditions(metrics, complete))
         if (
@@ -1299,27 +1386,99 @@ def conditions(routes, raw, code, now):
             and shard_skew(metrics["shard_seconds"])
         ):
             events.add((key, "rebalance"))
+    required = routes.get("required", list(routes["rules"]))
     if (
-        not ids.issuperset(routes["rules"])
-        or type(code) is not int
-        or code != (int(failed) if doc["complete"] else 2)
+        not isinstance(required, list)
+        or not required
+        or not all(isinstance(item, str) for item in required)
+        or not set(required).issubset(routes["rules"])
     ):
-        raise ValueError("missing rules or inconsistent exit")
+        raise ValueError("invalid required rules")
+    if not ids.issuperset(required):
+        raise ValueError("missing required rules")
+    expected = int(failed) if doc["complete"] else 2
+    optional_rules = set(routes["rules"]) - set(required)
+    return events, declared, expected, ids, optional_rules
+
+
+def conditions(routes, raw, code, now):
+    events, declared, expected, _, _ = report_conditions(routes, raw, now)
+    if type(code) is not int or code != expected:
+        raise ValueError("inconsistent exit")
     return events, declared
 
 
-def monitor(routes, raw, code, now, heartbeat, state, send):
+def valid_event_pair(item):
+    return (
+        isinstance(item, (list, tuple))
+        and len(item) == 2
+        and all(isinstance(part, str) and part for part in item)
+    )
+
+
+def load_monitor_state(state, repo):
+    loaded = dict(active=set(), unsent=set(), declared=[], fault=False, foreign=False)
+    if not isinstance(state, dict):
+        loaded["fault"] = True
+        return loaded
+    if "repo" in state and state["repo"] != repo:
+        loaded["fault"] = True
+        if isinstance(state["repo"], str):
+            loaded["foreign"] = True
+        return loaded
+    if "declared" in state:
+        declared = state["declared"]
+        if isinstance(declared, list):
+            for item in declared:
+                if isinstance(item, str) and item.strip():
+                    loaded["declared"].append(item)
+                else:
+                    loaded["fault"] = True
+        else:
+            loaded["fault"] = True
+    for field in ("active", "unsent"):
+        if field not in state:
+            continue
+        items = state[field]
+        if not isinstance(items, list):
+            loaded["fault"] = True
+            continue
+        for item in items:
+            if valid_event_pair(item):
+                loaded[field].add((item[0], item[1]))
+            else:
+                loaded["fault"] = True
+    return loaded
+
+
+def monitor(routes, raw, code, now, heartbeat, state, send, state_fault=False):
     """Caller persists one state per repository and independently supplies heartbeat."""
-    if state.setdefault("repo", routes["repo"]) != routes["repo"]:
-        raise ValueError("wrong monitor state")
-    active = set(map(tuple, state.get("active", [])))
-    pending = set(map(tuple, state.get("unsent", [])))
+    loaded = (
+        dict(active=set(), unsent=set(), declared=[], fault=True, foreign=False)
+        if state_fault
+        else load_monitor_state(state, routes["repo"])
+    )
+    foreign = loaded["foreign"]
+    state_fault = state_fault or loaded["fault"]
+    active, pending = loaded["active"], loaded["unsent"]
+    pending_before = set(pending)
+    declared = list(loaded["declared"])
+    present_ids = None
+    optional_rules = set()
     try:
-        events, state["declared"] = conditions(routes, raw, code, now)
-        if code == 2:
+        events, declared, expected, present_ids, optional_rules = report_conditions(
+            routes, raw, now
+        )
+        if expected == 2:
             events.add(("monitor", "incomplete"))
+        if type(code) is not int or code != expected:
+            events.add(("monitor", "invalid"))
+            code = 2
     except (KeyError, ValueError, TypeError, OverflowError, RecursionError):
         events = {("monitor", "invalid")}
+        code = 2
+    if state_fault:
+        events.add(("monitor", "state"))
         code = 2
     if heartbeat is not True:
         events.add(("monitor", "heartbeat"))
@@ -1334,7 +1493,7 @@ def monitor(routes, raw, code, now, heartbeat, state, send):
         )
         try:
             return send(route, event) is True
-        except (OSError, TimeoutError):
+        except Exception:
             return False
 
     pending = {e for e in sorted(pending | (events - active)) if not deliver(e)}
@@ -1344,33 +1503,163 @@ def monitor(routes, raw, code, now, heartbeat, state, send):
             pending.add(fault)
         events.add(fault)
         code = 2
-    state["active"] = sorted(events | active if code == 2 else events)
-    state["unsent"] = sorted(pending)
+    if not foreign and isinstance(state, dict):
+        preserved_optional = (
+            {
+                event
+                for event in active
+                if event[0] in optional_rules and event[0] not in present_ids
+            }
+            if present_ids is not None
+            else set()
+        )
+        state.clear()
+        state["repo"] = routes["repo"]
+        state["declared"] = declared
+        state["active"] = sorted(
+            events | active | pending_before
+            if code == 2
+            else events | preserved_optional
+        )
+        state["unsent"] = sorted(pending)
     return code
 
 
-def synthetic_monitor():
-    routes = json.loads(Path(ROUTES).read_bytes(), object_pairs_hook=unique_object)
-    state_path = Path(sys.argv[3])
-    state = json.loads(state_path.read_bytes()) if state_path.exists() else {}
+def parse_monitor_args(args):
+    now_arg = None
+    positional = []
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if token == "--now":
+            if now_arg is not None or index + 1 >= len(args):
+                raise ValueError("expected [--now UTC] EXIT STATE_FILE")
+            now_arg = args[index + 1]
+            index += 2
+        elif isinstance(token, str) and token.startswith("--now="):
+            if now_arg is not None:
+                raise ValueError("expected [--now UTC] EXIT STATE_FILE")
+            now_arg = token.split("=", 1)[1]
+            index += 1
+        else:
+            positional.append(token)
+            index += 1
+    if len(positional) != 2:
+        raise ValueError("expected [--now UTC] EXIT STATE_FILE")
+    return positional[0], positional[1], now_arg
+
+
+def synthetic_monitor(
+    args=None, raw=None, now=None, heartbeat=None, send=None, routes_path=ROUTES
+):
+    args = sys.argv[2:] if args is None else list(args)
+    try:
+        raw_code, state_arg, now_arg = parse_monitor_args(args)
+        if now is None:
+            now = (
+                parse_utc_timestamp(now_arg)
+                if now_arg is not None
+                else datetime.now(timezone.utc)
+            )
+    except ValueError as error:
+        print(json.dumps(dict(exit=2, error=str(error), deliveries=[], state={})))
+        return 2
+    try:
+        routes = json.loads(
+            Path(routes_path).read_bytes(), object_pairs_hook=unique_object
+        )
+    except (OSError, ValueError) as error:
+        print(json.dumps(dict(exit=2, error=str(error), deliveries=[], state={})))
+        return 2
+    state_path = Path(state_arg)
+    state = {}
+    state_fault = False
+    if state_path.exists():
+        try:
+            loaded = json.loads(
+                state_path.read_bytes(), object_pairs_hook=unique_object
+            )
+            if isinstance(loaded, dict):
+                state = loaded
+            else:
+                state_fault = True
+        except (OSError, ValueError):
+            state_fault = True
+    foreign_repo = (
+        isinstance(state, dict)
+        and isinstance(state.get("repo"), str)
+        and isinstance(routes, dict)
+        and state["repo"] != routes.get("repo")
+    )
+    if type(raw_code) is int:
+        code = raw_code
+    elif isinstance(raw_code, str) and re.fullmatch(r"[0-9]+", raw_code):
+        code = int(raw_code)
+    else:
+        code = raw_code
     deliveries = []
 
     def capture(route, event):
         deliveries.append(dict(route=route, id=event[0], condition=event[1]))
         return True
 
-    result = monitor(
-        routes,
-        sys.stdin.buffer.read(),
-        int(sys.argv[2]),
-        datetime.now(timezone.utc),
-        os.environ.get("MONITOR_HEARTBEAT") == "ok",
-        state,
-        capture,
-    )
-    temporary = state_path.with_suffix(state_path.suffix + ".tmp")
-    temporary.write_text(json.dumps(state))
-    temporary.replace(state_path)
+    sink = capture if send is None else send
+    if heartbeat is None:
+        heartbeat = os.environ.get("MONITOR_HEARTBEAT") == "ok"
+    if raw is None:
+        raw = sys.stdin.buffer.read()
+    try:
+        result = monitor(
+            routes,
+            raw,
+            code,
+            now,
+            heartbeat,
+            state,
+            sink,
+            state_fault=state_fault,
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        print(
+            json.dumps(dict(exit=2, error=str(error), deliveries=deliveries, state={}))
+        )
+        return 2
+    if not foreign_repo:
+        temporary = state_path.with_suffix(state_path.suffix + ".tmp")
+        try:
+            temporary.write_text(json.dumps(state))
+            temporary.replace(state_path)
+        except OSError:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+            result = 2
+            fault = ("monitor", "state")
+            active_set = {tuple(item) for item in state.get("active", ())}
+            unsent_set = {tuple(item) for item in state.get("unsent", ())}
+            if not state_fault and fault not in active_set:
+                active_set.add(fault)
+                delivered = False
+                try:
+                    delivered = sink(routes["monitor_faults"], fault) is True
+                except Exception:
+                    delivered = False
+                if not delivered:
+                    unsent_set.add(fault)
+                    delivery_fault = ("monitor", "delivery")
+                    if delivery_fault not in active_set:
+                        active_set.add(delivery_fault)
+                        try:
+                            if (
+                                sink(routes["monitor_faults"], delivery_fault)
+                                is not True
+                            ):
+                                unsent_set.add(delivery_fault)
+                        except Exception:
+                            unsent_set.add(delivery_fault)
+                state["active"] = sorted(active_set)
+                state["unsent"] = sorted(unsent_set)
     print(json.dumps(dict(exit=result, deliveries=deliveries, state=state)))
     return result
 

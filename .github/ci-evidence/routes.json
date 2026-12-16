@@ -1,6 +1,15 @@
 {
   "schema_version": 1,
   "repo": "WasalX/wasalx-zammad-addon",
+  "required": [
+    "ci.pr_feedback",
+    "ci.job_wait",
+    "ci.job_setup",
+    "ci.tier3_wall_clock",
+    "ci.job_limits",
+    "ci.shard_skew",
+    "ci.low_reduction_ratio"
+  ],
   "rules": {
     "ci.pr_feedback": "synthetic:Delivery",
     "ci.job_wait": "synthetic:Delivery",
@@ -8,7 +17,8 @@
     "ci.tier3_wall_clock": "synthetic:Delivery",
     "ci.job_limits": "synthetic:Delivery",
     "ci.shard_skew": "synthetic:Delivery",
-    "ci.low_reduction_ratio": "synthetic:Delivery"
+    "ci.low_reduction_ratio": "synthetic:Delivery",
+    "ci.drift": "synthetic:Delivery"
   },
   "all_failures": "synthetic:Delivery",
   "monitor_faults": "synthetic:alternate",
