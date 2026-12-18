@@ -950,11 +950,31 @@ test('the package sanitizes native internal errors through supported local trans
 })
 
 test('every package Ruby source parses', async () => {
-  for (const file of await rubyFiles(path.join(workspace, 'zammad-package'))) {
-    const result = spawnSync('ruby', ['-c', file], { encoding: 'utf8' })
-    assert.ifError(result.error)
-    assert.equal(result.status, 0, `${file}: ${result.stderr || result.stdout}`)
-  }
+  const files = await rubyFiles(path.join(workspace, 'zammad-package'))
+  assert.ok(files.length > 0, 'expected at least one package Ruby source file')
+  const result = spawnSync(
+    'ruby',
+    [
+      '-e',
+      [
+        'failed = []',
+        'ARGV.each do |file|',
+        '  RubyVM::InstructionSequence.compile_file(file)',
+        'rescue SyntaxError, StandardError => error',
+        '  failed << "#{file}: #{error.message}"',
+        'end',
+        'unless failed.empty?',
+        '  warn failed.join("\\n")',
+        '  exit 1',
+        'end',
+      ].join('\n'),
+      '--',
+      ...files,
+    ],
+    { encoding: 'utf8' },
+  )
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr || result.stdout)
 })
 
 test('the package controller authenticates before ticket-scoped authorization', async () => {
@@ -1457,7 +1477,7 @@ for (const file of [
   'portal-upload-expiry-test.rb',
   'zammad-mailbox-storage-contract.rb',
   'zammad-mailbox-initializer-contract.rb',
-  'zammad-client-conflict-code-test.rb',
+  'zammad-client-conflict-code-contract.rb',
 ]) {
   test(`executable portal contract: ${file}`, () => {
     const result = spawnSync('ruby', [path.join(workspace, 'tests', file)], {

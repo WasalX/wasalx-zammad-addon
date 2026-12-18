@@ -1,0 +1,513 @@
+{
+  "schema_version": 1,
+  "ceiling_seconds": 30.0,
+  "confirmation": {
+    "trigger": "ceiling_or_both",
+    "samples": 2,
+    "stop": "after_second"
+  },
+  "statistic": "Per-file median and median absolute deviation. Full margins use maximum absolute deviation and median relative deviation across files, rounded up with 0.25 seconds and 10 percentage points added.",
+  "attribution": "Directly changed file with no shared slowdown among unchanged controls.",
+  "cohorts": {
+    "full": {
+      "healthy_run": "49576810684",
+      "previous_run": "49578983656",
+      "lineage": {},
+      "profile": {
+        "suite": "ci",
+        "environment": "ubuntu-24.04",
+        "runner": "github-hosted-x64",
+        "toolchain": "100644 blob a09ca8acf54b7473d7d2578d19b9f0c37c86778a\t.github/actions/ci-pnpm/action.yml\n100644 blob c1a813d161744e268b85d74f959e046f458c3e32\tpackage.json\n100644 blob 3c43df24133dbaac788a9e952f62d31f2aaefb76\tpnpm-lock.yaml",
+        "workload": "full",
+        "cache": "uncached",
+        "parallelism": 1
+      },
+      "minimum_history": 2,
+      "absolute_seconds": 1.23,
+      "relative_percent": 31,
+      "history": [
+        {
+          "run_id": "49576810684",
+          "date": "2026-12-15",
+          "attempt": 1,
+          "source": "main",
+          "success": true,
+          "cached": false,
+          "profile": {
+            "suite": "ci",
+            "environment": "ubuntu-24.04",
+            "runner": "github-hosted-x64",
+            "toolchain": "100644 blob a09ca8acf54b7473d7d2578d19b9f0c37c86778a\t.github/actions/ci-pnpm/action.yml\n100644 blob c1a813d161744e268b85d74f959e046f458c3e32\tpackage.json\n100644 blob 3c43df24133dbaac788a9e952f62d31f2aaefb76\tpnpm-lock.yaml",
+            "workload": "full",
+            "cache": "uncached",
+            "parallelism": 1
+          },
+          "files": {
+            "tests/test_ci_evidence.py": 8.936733086000004,
+            "tests/test_ci_selection.py": 0.9158610469999999,
+            "tests/test_pr_format_check.py": 3.8714041859999995,
+            "tests/ci-critical-review.test.ts": 10.286862810000002,
+            "tests/ci-pr-opener.test.ts": 0.3649264169999924,
+            "tests/ci-test-ownership.test.ts": 3.7725127400000105,
+            "tests/portal-delegation-test.rb": 0.1156368609999987,
+            "tests/portal-groups-contract.rb": 0.10644253600000297,
+            "tests/portal-mail-delivery-contract.rb": 0.04446528799999783,
+            "tests/portal-upload-expiry-test.rb": 0.051768846000001645,
+            "tests/pr-size.test.mjs": 0.2647796760000034,
+            "tests/zammad-agent-panel-contract.rb": 0.25400511200000153,
+            "tests/zammad-client-conflict-code-contract.rb": 0.10404822700000693,
+            "tests/zammad-group-workspace-service-contract.rb": 0.06160262500000613,
+            "tests/zammad-internal-error-translation-contract.rb": 0.04103547200000435,
+            "tests/zammad-mailbox-initializer-contract.rb": 0.09616928399999836,
+            "tests/zammad-mailbox-storage-contract.rb": 0.09169028400000911,
+            "tests/zammad-membership-contract.rb": 0.1238389539999929,
+            "tests/zammad-package-install-contract.rb": 0.1287814199999957,
+            "tests/zammad-package.test.ts": 3.922769539000001,
+            "tests/zammad-portal-email-sender-contract.rb": 0.09413603900000567,
+            "tests/zammad-portal-mail-contract.rb": 0.06884794399999805,
+            "tests/zammad-redis-tls.test.rb": 0.07816377899999338,
+            "tests/zammad-routing-configuration-contract.rb": 0.14489269599999943,
+            "tests/zammad-runtime-contract.rb": 0.3390192760000019,
+            "tests/zammad-service-identity-contract.rb": 0.053106448999997724,
+            "tests/zammad-session-assurance-contract.rb": 0.4375744220000115,
+            "tests/zammad-sidebar-component/NativeAccessibility.test.ts": 1.7242763269999983,
+            "tests/zammad-sidebar-component/TicketSidebarWasalx.test.ts": 2.875595562000001,
+            "tests/zammad-sidebar-component/WasalxArticlePlugin.test.ts": 3.3266532429999955,
+            "tests/zammad-sidebar-component/WasalxGroups.test.ts": 2.7755067349999933,
+            "tests/zammad-sidebar-component/WasalxTicketOperationsLayout.test.ts": 1.4179161569999934
+          }
+        },
+        {
+          "run_id": "49578983656",
+          "date": "2026-12-15",
+          "attempt": 1,
+          "source": "main",
+          "success": true,
+          "cached": false,
+          "profile": {
+            "suite": "ci",
+            "environment": "ubuntu-24.04",
+            "runner": "github-hosted-x64",
+            "toolchain": "100644 blob a09ca8acf54b7473d7d2578d19b9f0c37c86778a\t.github/actions/ci-pnpm/action.yml\n100644 blob c1a813d161744e268b85d74f959e046f458c3e32\tpackage.json\n100644 blob 3c43df24133dbaac788a9e952f62d31f2aaefb76\tpnpm-lock.yaml",
+            "workload": "full",
+            "cache": "uncached",
+            "parallelism": 1
+          },
+          "files": {
+            "tests/test_ci_evidence.py": 7.426891646999991,
+            "tests/test_ci_selection.py": 0.6148370450000016,
+            "tests/test_pr_format_check.py": 2.417561381999974,
+            "tests/ci-critical-review.test.ts": 8.33158079399999,
+            "tests/ci-pr-opener.test.ts": 0.21500278000002027,
+            "tests/ci-test-ownership.test.ts": 2.669304427000043,
+            "tests/portal-delegation-test.rb": 0.07628754899997148,
+            "tests/portal-groups-contract.rb": 0.07280576199997313,
+            "tests/portal-mail-delivery-contract.rb": 0.028760198999975728,
+            "tests/portal-upload-expiry-test.rb": 0.03634984699999677,
+            "tests/pr-size.test.mjs": 0.21423157899999978,
+            "tests/zammad-agent-panel-contract.rb": 0.20882486700003255,
+            "tests/zammad-client-conflict-code-contract.rb": 0.06986583799999835,
+            "tests/zammad-group-workspace-service-contract.rb": 0.03875660699998207,
+            "tests/zammad-internal-error-translation-contract.rb": 0.025055828000006386,
+            "tests/zammad-mailbox-initializer-contract.rb": 0.06422354799997265,
+            "tests/zammad-mailbox-storage-contract.rb": 0.06399468200004321,
+            "tests/zammad-membership-contract.rb": 0.07962427399996841,
+            "tests/zammad-package-install-contract.rb": 0.09049508399999695,
+            "tests/zammad-package.test.ts": 2.7194069519999857,
+            "tests/zammad-portal-email-sender-contract.rb": 0.059571220999998786,
+            "tests/zammad-portal-mail-contract.rb": 0.04447900700000673,
+            "tests/zammad-redis-tls.test.rb": 0.0476308709999671,
+            "tests/zammad-routing-configuration-contract.rb": 0.08783671300000151,
+            "tests/zammad-runtime-contract.rb": 0.27797788299994863,
+            "tests/zammad-service-identity-contract.rb": 0.03182293799994795,
+            "tests/zammad-session-assurance-contract.rb": 0.31901917999999796,
+            "tests/zammad-sidebar-component/NativeAccessibility.test.ts": 0.9723228589999735,
+            "tests/zammad-sidebar-component/TicketSidebarWasalx.test.ts": 1.8762285820000102,
+            "tests/zammad-sidebar-component/WasalxArticlePlugin.test.ts": 2.8239340989999846,
+            "tests/zammad-sidebar-component/WasalxGroups.test.ts": 1.7236115009999935,
+            "tests/zammad-sidebar-component/WasalxTicketOperationsLayout.test.ts": 0.9168649190000338
+          }
+        }
+      ],
+      "gaps": [
+        {
+          "code": "recent_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "conflict_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "attribution_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "reference_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        }
+      ]
+    },
+    "fast": {
+      "profile": {
+        "suite": "components",
+        "environment": "ubuntu-24.04",
+        "runner": "github-hosted-x64",
+        "toolchain": "100644 blob a09ca8acf54b7473d7d2578d19b9f0c37c86778a\t.github/actions/ci-pnpm/action.yml\n100644 blob c1a813d161744e268b85d74f959e046f458c3e32\tpackage.json\n100644 blob 3c43df24133dbaac788a9e952f62d31f2aaefb76\tpnpm-lock.yaml",
+        "workload": "fast",
+        "cache": "uncached",
+        "parallelism": 1
+      },
+      "minimum_history": 2,
+      "absolute_seconds": null,
+      "relative_percent": null,
+      "history": [
+        {
+          "run_id": "49576810229",
+          "date": "2026-12-15",
+          "attempt": 1,
+          "source": "main",
+          "success": true,
+          "cached": false,
+          "profile": {
+            "suite": "components",
+            "environment": "ubuntu-24.04",
+            "runner": "github-hosted-x64",
+            "toolchain": "100644 blob a09ca8acf54b7473d7d2578d19b9f0c37c86778a\t.github/actions/ci-pnpm/action.yml\n100644 blob c1a813d161744e268b85d74f959e046f458c3e32\tpackage.json\n100644 blob 3c43df24133dbaac788a9e952f62d31f2aaefb76\tpnpm-lock.yaml",
+            "workload": "fast",
+            "cache": "uncached",
+            "parallelism": 1
+          },
+          "files": {
+            "tests/zammad-sidebar-component/NativeAccessibility.test.ts": 1.6194814780000115,
+            "tests/zammad-sidebar-component/TicketSidebarWasalx.test.ts": 2.7756513669999947,
+            "tests/zammad-sidebar-component/WasalxArticlePlugin.test.ts": 3.2733672019999744,
+            "tests/zammad-sidebar-component/WasalxGroups.test.ts": 2.7279714430000013,
+            "tests/zammad-sidebar-component/WasalxTicketOperationsLayout.test.ts": 1.3674496360000035
+          }
+        }
+      ],
+      "gaps": [
+        {
+          "code": "recent_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "conflict_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "attribution_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "reference_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        }
+      ]
+    },
+    "node": {
+      "profile": {
+        "suite": "ci",
+        "environment": "ubuntu-24.04",
+        "runner": "github-hosted-x64",
+        "toolchain": "100644 blob a09ca8acf54b7473d7d2578d19b9f0c37c86778a\t.github/actions/ci-pnpm/action.yml\n100644 blob c1a813d161744e268b85d74f959e046f458c3e32\tpackage.json\n100644 blob 3c43df24133dbaac788a9e952f62d31f2aaefb76\tpnpm-lock.yaml",
+        "workload": "node",
+        "cache": "uncached",
+        "parallelism": 1
+      },
+      "minimum_history": 2,
+      "absolute_seconds": null,
+      "relative_percent": null,
+      "history": [],
+      "gaps": [
+        {
+          "code": "recent_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "conflict_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "attribution_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "reference_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        }
+      ]
+    },
+    "components": {
+      "profile": {
+        "suite": "ci",
+        "environment": "ubuntu-24.04",
+        "runner": "github-hosted-x64",
+        "toolchain": "100644 blob a09ca8acf54b7473d7d2578d19b9f0c37c86778a\t.github/actions/ci-pnpm/action.yml\n100644 blob c1a813d161744e268b85d74f959e046f458c3e32\tpackage.json\n100644 blob 3c43df24133dbaac788a9e952f62d31f2aaefb76\tpnpm-lock.yaml",
+        "workload": "components",
+        "cache": "uncached",
+        "parallelism": 1
+      },
+      "minimum_history": 2,
+      "absolute_seconds": null,
+      "relative_percent": null,
+      "history": [],
+      "gaps": [
+        {
+          "code": "recent_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "conflict_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "attribution_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "reference_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        }
+      ]
+    },
+    "package": {
+      "profile": {
+        "suite": "ci",
+        "environment": "ubuntu-24.04",
+        "runner": "github-hosted-x64",
+        "toolchain": "100644 blob a09ca8acf54b7473d7d2578d19b9f0c37c86778a\t.github/actions/ci-pnpm/action.yml\n100644 blob c1a813d161744e268b85d74f959e046f458c3e32\tpackage.json\n100644 blob 3c43df24133dbaac788a9e952f62d31f2aaefb76\tpnpm-lock.yaml",
+        "workload": "package",
+        "cache": "uncached",
+        "parallelism": 1
+      },
+      "minimum_history": 2,
+      "absolute_seconds": null,
+      "relative_percent": null,
+      "history": [],
+      "gaps": [
+        {
+          "code": "recent_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "conflict_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "attribution_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "reference_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        }
+      ]
+    },
+    "ruby": {
+      "profile": {
+        "suite": "ci",
+        "environment": "ubuntu-24.04",
+        "runner": "github-hosted-x64",
+        "toolchain": "100644 blob a09ca8acf54b7473d7d2578d19b9f0c37c86778a\t.github/actions/ci-pnpm/action.yml\n100644 blob c1a813d161744e268b85d74f959e046f458c3e32\tpackage.json\n100644 blob 3c43df24133dbaac788a9e952f62d31f2aaefb76\tpnpm-lock.yaml",
+        "workload": "ruby",
+        "cache": "uncached",
+        "parallelism": 1
+      },
+      "minimum_history": 2,
+      "absolute_seconds": null,
+      "relative_percent": null,
+      "history": [],
+      "gaps": [
+        {
+          "code": "recent_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "conflict_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "attribution_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "reference_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        }
+      ]
+    },
+    "components+package": {
+      "profile": {
+        "suite": "ci",
+        "environment": "ubuntu-24.04",
+        "runner": "github-hosted-x64",
+        "toolchain": "100644 blob a09ca8acf54b7473d7d2578d19b9f0c37c86778a\t.github/actions/ci-pnpm/action.yml\n100644 blob c1a813d161744e268b85d74f959e046f458c3e32\tpackage.json\n100644 blob 3c43df24133dbaac788a9e952f62d31f2aaefb76\tpnpm-lock.yaml",
+        "workload": "components+package",
+        "cache": "uncached",
+        "parallelism": 1
+      },
+      "minimum_history": 2,
+      "absolute_seconds": null,
+      "relative_percent": null,
+      "history": [],
+      "gaps": [
+        {
+          "code": "recent_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "conflict_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "attribution_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "reference_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        }
+      ]
+    },
+    "components+ruby": {
+      "profile": {
+        "suite": "ci",
+        "environment": "ubuntu-24.04",
+        "runner": "github-hosted-x64",
+        "toolchain": "100644 blob a09ca8acf54b7473d7d2578d19b9f0c37c86778a\t.github/actions/ci-pnpm/action.yml\n100644 blob c1a813d161744e268b85d74f959e046f458c3e32\tpackage.json\n100644 blob 3c43df24133dbaac788a9e952f62d31f2aaefb76\tpnpm-lock.yaml",
+        "workload": "components+ruby",
+        "cache": "uncached",
+        "parallelism": 1
+      },
+      "minimum_history": 2,
+      "absolute_seconds": null,
+      "relative_percent": null,
+      "history": [],
+      "gaps": [
+        {
+          "code": "recent_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "conflict_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "attribution_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "reference_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        }
+      ]
+    },
+    "package+ruby": {
+      "profile": {
+        "suite": "ci",
+        "environment": "ubuntu-24.04",
+        "runner": "github-hosted-x64",
+        "toolchain": "100644 blob a09ca8acf54b7473d7d2578d19b9f0c37c86778a\t.github/actions/ci-pnpm/action.yml\n100644 blob c1a813d161744e268b85d74f959e046f458c3e32\tpackage.json\n100644 blob 3c43df24133dbaac788a9e952f62d31f2aaefb76\tpnpm-lock.yaml",
+        "workload": "package+ruby",
+        "cache": "uncached",
+        "parallelism": 1
+      },
+      "minimum_history": 2,
+      "absolute_seconds": null,
+      "relative_percent": null,
+      "history": [],
+      "gaps": [
+        {
+          "code": "recent_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "conflict_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "attribution_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        },
+        {
+          "code": "reference_gap",
+          "owner": "Delivery",
+          "due": "2026-12-29",
+          "open": true
+        }
+      ]
+    }
+  }
+}

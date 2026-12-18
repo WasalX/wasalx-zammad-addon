@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   push: {branches: [main]}
   schedule:
     - cron: "17 3 * * *"
@@ -20,7 +20,13 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 3
+    outputs:
+      reports: ${{ steps.evidence.outputs.reports }}
+      confirm: ${{ steps.evidence.outputs.confirm }}
+      candidate: ${{ steps.runner-changes.outputs.changed == 'false' && steps.evidence.outputs.reports || steps.candidate.outputs.reports }}
+      base-plan: ${{ steps.suites.outputs.package }},${{ steps.suites.outputs.ruby }},${{ steps.suites.outputs.components }}
+      shadow-plan: ${{ steps.shadow.outputs.package }},${{ steps.shadow.outputs.ruby }},${{ steps.shadow.outputs.components }}
     steps:
       - name: Require an allowed pull request opener
         if: github.event_name == 'pull_request'
@@ -35,24 +41,71 @@ jobs:
       - &checkout-source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && '2' || '0' }}
+          fetch-depth: 0
           persist-credentials: false
+      - &prepare-evidence
+        name: Load protected evidence rules
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          git show "$BASE:.github/actions/ci-selection.py" > "$RUNNER_TEMP/ci-selection.py"
+          git show "$BASE:scripts/pr-format-check.py" > "$RUNNER_TEMP/pr-format-check.py"
+          git show "$BASE:.github/actions/ci-evidence.py" > "$RUNNER_TEMP/ci-evidence.py"
+      - name: Detect candidate runner changes
+        id: runner-changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          files=$(git diff --name-only "$BASE" "$GITHUB_SHA" -- .github/actions/ci-evidence.py .github/actions/ci-selection.py)
+          changed=false
+          if [[ -n "$files" ]]; then changed=true; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      - name: Select affected test suites
+        if: github.event_name == 'pull_request'
+        id: suites
+        env:
+          REVIEW_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          [[ "$REVIEW_BASE" =~ ^[0-9a-f]{40}$ ]]
+          git show "$REVIEW_BASE:.github/actions/ci-selection.py" > "$RUNNER_TEMP/base-selection.py"
+          python3 -I -B "$RUNNER_TEMP/base-selection.py"
+      - name: Shadow the proposed selector
+        if: github.event_name == 'pull_request'
+        id: shadow
+        run: python3 -I -B .github/actions/ci-selection.py
       - name: Check pull request title and body
         if: github.event_name == 'pull_request'
         run: python3 -I -B scripts/pr-format-check.py --event "$GITHUB_EVENT_PATH"
-      - name: Test pull request format rules
-        run: python3 -I -B -m unittest discover -s tests -v
+      - name: Restore actionlint cache
+        id: actionlint-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/wasalx-tools/actionlint
+          key: actionlint-${{ runner.os }}-${{ runner.arch }}-v1.17.1-6bfe0f49f0e108b9b23732baf7de63bfa4d89174fa40f9cb98feb9676df3318f
       - name: Lint GitHub Actions workflows
         env:
           ACTIONLINT_URL: https://github.com/kjanat/actionlint/releases/download/v1.17.1/actionlint_1.17.1_linux_amd64.tar.gz
           ACTIONLINT_SHA256: 6bfe0f49f0e108b9b23732baf7de63bfa4d89174fa40f9cb98feb9676df3318f
         run: |
-          archive="$RUNNER_TEMP/actionlint.tar.gz"
-          curl -fsSL "$ACTIONLINT_URL" -o "$archive"
-          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$archive" | sha256sum --check
-          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint"
+          actionlint_dir="$HOME/.cache/wasalx-tools/actionlint"
+          actionlint_bin="$actionlint_dir/actionlint"
+          if [[ ! -x "$actionlint_bin" ]]; then
+            mkdir -p "$actionlint_dir"
+            archive="$RUNNER_TEMP/actionlint.tar.gz"
+            curl -fsSL "$ACTIONLINT_URL" -o "$archive"
+            printf '%s  %s\n' "$ACTIONLINT_SHA256" "$archive" | sha256sum --check
+            tar -xzf "$archive" -C "$actionlint_dir" actionlint
+          fi
+          "$actionlint_bin"
           echo 'Workflow lint passed with zero findings.'
+      - name: Save actionlint cache on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.actionlint-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/wasalx-tools/actionlint
+          key: ${{ steps.actionlint-cache.outputs.cache-primary-key }}
       - name: Check critical review verifier parity
         shell: bash
         env:
@@ -77,6 +130,21 @@ jobs:
               sys.exit("Add-on critical-review.py differs from the pinned platform verifier.")
           print("Add-on and pinned platform critical-review.py match.")
           PY
+      - &start-ruby-install
+        name: Start Ruby prerequisite install in background
+        run: |
+          if ! ruby -rminitest -e 'puts RUBY_VERSION' >/dev/null 2>&1; then
+            rm -f "$RUNNER_TEMP/ruby-apt.status" "$RUNNER_TEMP/ruby-apt.pid"
+            # Inner bash -c intentionally expands status and $1 at execution time.
+            # shellcheck disable=SC2016
+            nohup bash -c '
+              status=0
+              (sudo apt-get -o Acquire::Retries=2 update && sudo apt-get -o Acquire::Retries=2 install -y ruby ruby-minitest) || status=$?
+              printf "%s\n" "$status" > "$1"
+            ' _ "$RUNNER_TEMP/ruby-apt.status" </dev/null >"$RUNNER_TEMP/ruby-apt.log" 2>&1 &
+            printf '%s\n' "$!" > "$RUNNER_TEMP/ruby-apt.pid"
+            disown
+          fi
       - &setup-pnpm
         name: Set up pnpm dependencies
         id: pnpm-cache
@@ -87,23 +155,31 @@ jobs:
         name: Install Ruby test prerequisites
         id: source-ruby
         run: |
+          if [[ -f "$RUNNER_TEMP/ruby-apt.pid" ]]; then
+            pid=$(cat "$RUNNER_TEMP/ruby-apt.pid")
+            tail --pid="$pid" -f /dev/null 2>/dev/null || true
+            status=$(cat "$RUNNER_TEMP/ruby-apt.status" 2>/dev/null || echo 1)
+            if [[ "$status" != 0 ]]; then
+              cat "$RUNNER_TEMP/ruby-apt.log" >&2 || true
+              exit "$status"
+            fi
+          fi
           if ! ruby -rminitest -e 'puts RUBY_VERSION'; then
-            sudo apt-get update && sudo apt-get install -y ruby ruby-minitest
+            sudo apt-get -o Acquire::Retries=2 update && sudo apt-get -o Acquire::Retries=2 install -y ruby ruby-minitest
           fi
           version=$(ruby -e 'print RUBY_VERSION')
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-      - name: Test the PR opener and critical review rules
-        run: node --test tests/ci-pr-opener.test.ts tests/ci-critical-review.test.ts tests/pr-size.test.mjs
-      - name: Fetch platform test contracts
+      - &python-tests
+        name: Test CI evidence, selection and pull request format
+        id: python-tests
+        shell: bash
         run: |
-          # The package suite uses platform-owned contract inputs.
-          platform=https://raw.githubusercontent.com/WasalX/wasalx-platform/5d87b78af86030d6f615f205a015664cbdc52a4d
-          for input in infra/docker/full/zammad/{install-package,verify-package}.rb \
-            tests/fixtures/native-session-state-contract.rb; do
-            curl -fsS -o "$input" "$platform/$input"
-          done
+          python3 -I -B "$RUNNER_TEMP/ci-evidence.py" python | tee "$RUNNER_TEMP/python.log"
+          tail -n 1 "$RUNNER_TEMP/python.log" | sed -n 's/^Python file seconds //p' |
+            jq -ce 'select(type == "object" and length > 0)' |
+            sed 's/^/wall=/' >> "$GITHUB_OUTPUT"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.integrity == 'miss'
         with:
           path: ${{ env.PNPM_STORE_PATH }}
           key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
@@ -114,6 +190,31 @@ jobs:
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-${{ runner.arch }}-ruby-${{ steps.source-ruby.outputs.version }}-${{ env.PRE_COMMIT_VERSION }}-${{ hashFiles('.pre-commit-config.yaml', '.rubocop.yml') }}
+      - name: Record pull request cache outcomes
+        if: github.event_name == 'pull_request'
+        env:
+          ACTIONLINT_EXACT: ${{ steps.actionlint-cache.outputs.cache-hit }}
+          PNPM_INTEGRITY: ${{ steps.pnpm-cache.outputs.integrity }}
+          SOURCE_HOOK_EXACT: ${{ steps.source-hook-cache.outputs.cache-hit }}
+        run: |
+          actionlint_cache=miss
+          if [[ "$ACTIONLINT_EXACT" == true ]]; then
+            actionlint_cache=exact-hit
+          fi
+          case "$PNPM_INTEGRITY" in
+            verified|sampled|discarded|miss) pnpm_cache=$PNPM_INTEGRITY ;;
+            *) exit 1 ;;
+          esac
+          source_hook_cache=miss
+          if [[ "$SOURCE_HOOK_EXACT" == true ]]; then
+            source_hook_cache=exact-hit
+          fi
+          {
+            printf '| Cache | Outcome |\n| --- | --- |\n'
+            printf '| actionlint | %s |\n' "$actionlint_cache"
+            printf '| pnpm store | %s |\n' "$pnpm_cache"
+            printf '| Source hooks | %s |\n' "$source_hook_cache"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Check changed source style
         env:
           STYLE_BASE: >-
@@ -162,14 +263,66 @@ jobs:
             printf 'Expected the package guard to reject %s (exit %s)\n' "$probe" "$result" >&2
             exit 1
           fi
-      - run: pnpm run test:package
-      - name: Run standalone Ruby contracts
+      - name: Restore platform test contracts cache
+        id: platform-contracts-cache
+        if: steps.suites.outputs.package != 'false'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/wasalx-tools/platform-contracts
+          key: platform-contracts-5d87b78af86030d6f615f205a015664cbdc52a4d
+      - &contracts
+        name: Fetch platform test contracts
+        if: steps.suites.outputs.package != 'false'
         run: |
-          ruby tests/portal-delegation-test.rb
-          ruby tests/portal-mail-delivery-contract.rb
-          ruby tests/zammad-redis-tls.test.rb
-      - run: pnpm run test:components --maxWorkers=4 --no-file-parallelism
-      - run: pnpm --filter @wasalx/zammad-frontend-test run typecheck
+          # The package suite uses platform-owned contract inputs.
+          cache_dir="$HOME/.cache/wasalx-tools/platform-contracts"
+          platform=https://raw.githubusercontent.com/WasalX/wasalx-platform/5d87b78af86030d6f615f205a015664cbdc52a4d
+          for input in infra/docker/full/zammad/{install-package,verify-package}.rb \
+            tests/fixtures/native-session-state-contract.rb; do
+            if [[ ! -f "$cache_dir/$input" ]]; then
+              mkdir -p "$(dirname "$cache_dir/$input")"
+              curl -fsS -o "$cache_dir/$input" "$platform/$input"
+            fi
+            cp "$cache_dir/$input" "$input"
+          done
+      - name: Save platform test contracts cache on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.suites.outputs.package != 'false' && steps.platform-contracts-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/wasalx-tools/platform-contracts
+          key: ${{ steps.platform-contracts-cache.outputs.cache-primary-key }}
+      - &native
+        name: Supply the pinned native transport sources
+        if: steps.suites.outputs.package != 'false'
+        run: |
+          revision=$(jq -er .revision zammad-upstream.json)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          for file in lib/sessions/event/base.rb lib/websocket_server.rb; do
+            mkdir -p "$RUNNER_TEMP/native/$(dirname "$file")"
+            curl --max-time 15 -fsS "https://raw.githubusercontent.com/zammad/zammad/$revision/$file" -o "$RUNNER_TEMP/native/$file"
+          done
+      - &collect
+        name: Run selected suites and collect native evidence
+        id: evidence
+        env:
+          COST_PRIMARY: ${{ github.job == 'checks' }}
+          PYTHON_WALL: ${{ steps.python-tests.outputs.wall }}
+          WASALX_TEST_NATIVE_ROOT: ${{ runner.temp }}/native
+        run: python3 -I -B "$RUNNER_TEMP/ci-evidence.py" run
+      - name: Collect candidate runner evidence on the same checkout
+        if: steps.runner-changes.outputs.changed == 'true'
+        id: candidate
+        env:
+          PYTHON_WALL: ${{ steps.python-tests.outputs.wall }}
+          WASALX_TEST_NATIVE_ROOT: ${{ runner.temp }}/native
+        run: python3 -I -B .github/actions/ci-evidence.py run
+      - name: Shadow candidate evidence and privacy rules
+        if: steps.runner-changes.outputs.changed == 'true'
+        env:
+          CANDIDATE: ${{ steps.candidate.outputs.reports }}
+          REPORTS: ${{ steps.evidence.outputs.reports }}
+        run: python3 -I -B .github/actions/ci-evidence.py shadow
+      - run: pnpm --filter @wasalx/zammad-frontend-test --fail-if-no-match run typecheck
 
       - name: Report pull request size
         if: github.event_name == 'pull_request'
@@ -193,7 +346,7 @@ jobs:
   pr-checks:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 4
     permissions: {contents: read}
     continue-on-error: true
     outputs:
@@ -210,10 +363,11 @@ jobs:
   source-style-report:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 4
     continue-on-error: true
     steps:
       - *checkout-source
+      - *start-ruby-install
       - *setup-pnpm
       - *install-ruby
       - *restore-source-hook-cache
@@ -222,12 +376,55 @@ jobs:
         continue-on-error: true
         run: python3 -B scripts/check-source-style.py report
 
+  candidate-gate:
+    if: github.event_name == 'pull_request'
+    needs: [checks]
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    permissions: {contents: read, actions: read, pull-requests: read}
+    steps:
+      - *checkout-source
+      - name: Shadow the candidate gate with its own evidence
+        env:
+          REPORTS: ${{ needs.checks.outputs.candidate }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B .github/actions/ci-evidence.py gate
+
+  confirmation:
+    needs: [checks, candidate-gate, pr-checks]
+    if: >-
+      ${{ !cancelled() && github.run_attempt == 1 && needs.checks.result == 'success' &&
+      needs.checks.outputs.confirm == 'true' &&
+      (github.event_name != 'pull_request' || (needs.candidate-gate.result == 'success' &&
+      needs.pr-checks.outputs.dependency-review == 'success')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {contents: read}
+    outputs:
+      reports: ${{ steps.evidence.outputs.reports }}
+    steps:
+      - *checkout-source
+      - *prepare-evidence
+      - *start-ruby-install
+      - *setup-pnpm
+      - *install-ruby
+      - *python-tests
+      - run: pnpm run zammad:package
+      - name: Select confirmation suites
+        id: suites
+        if: github.event_name == 'pull_request'
+        run: python3 -I -B "$RUNNER_TEMP/ci-selection.py"
+      - *contracts
+      - *native
+      - *collect
+
   ci-gate:
     if: always()
-    needs: [checks, pr-checks, codeql, code-scanning-gate]
+    needs: [checks, candidate-gate, confirmation, pr-checks, codeql, code-scanning-gate]
     runs-on: ubuntu-slim
-    timeout-minutes: 5
+    timeout-minutes: 3
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     steps:
@@ -235,6 +432,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           CHECKS: ${{ needs.checks.result }}
+          CANDIDATE_GATE: ${{ needs.candidate-gate.result }}
           PR_CHECKS: ${{ needs.pr-checks.result }}
           DEPENDENCY_REVIEW: ${{ needs.pr-checks.outputs.dependency-review }}
           CODEQL: ${{ needs.codeql.result }}
@@ -244,21 +442,44 @@ jobs:
             echo '::error::Manual CI can run only on main.'
             exit 1
           fi
-          case "$EVENT:$CHECKS:$PR_CHECKS:$DEPENDENCY_REVIEW:$CODEQL:$CODE_SCANNING_GATE" in
-            pull_request:success:success:success:skipped:skipped|\
-            pull_request:success:failure:success:skipped:skipped) exit 0 ;;
-            push:success:skipped::success:skipped) exit 0 ;;
-            schedule:success:skipped::success:success|\
-            workflow_dispatch:success:skipped::success:success) exit 0 ;;
+          case "$EVENT:$CHECKS:$CANDIDATE_GATE:$PR_CHECKS:$DEPENDENCY_REVIEW:$CODEQL:$CODE_SCANNING_GATE" in
+            pull_request:success:success:success:success:skipped:skipped|\
+            pull_request:success:success:failure:success:skipped:skipped) exit 0 ;;
+            push:success:skipped:skipped::success:skipped) exit 0 ;;
+            schedule:success:skipped:skipped::success:success|\
+            workflow_dispatch:success:skipped:skipped::success:success) exit 0 ;;
           esac
-          echo "Unexpected CI results for $EVENT: checks=$CHECKS, pr-checks=$PR_CHECKS, dependency-review=$DEPENDENCY_REVIEW, codeql=$CODEQL, code-scanning-gate=$CODE_SCANNING_GATE" >&2
+          echo "Unexpected CI results for $EVENT: checks=$CHECKS, candidate-gate=$CANDIDATE_GATE, pr-checks=$PR_CHECKS, dependency-review=$DEPENDENCY_REVIEW, codeql=$CODEQL, code-scanning-gate=$CODE_SCANNING_GATE" >&2
           exit 1
+      - name: Compare suite decisions
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_PLAN: ${{ needs.checks.outputs.base-plan }}
+          SHADOW_PLAN: ${{ needs.checks.outputs.shadow-plan }}
+        run: |
+          if ! [[ "$BASE_PLAN" =~ ^(true|false),(true|false),(true|false)$ && "$BASE_PLAN" == "$SHADOW_PLAN" ]]; then
+            echo '::error::Missing, invalid or divergent package, Ruby and component selections.'
+            exit 1
+          fi
+      - *checkout-source
+      - *prepare-evidence
+      - name: Require protected PR format
+        if: github.event_name == 'pull_request'
+        run: python3 -I -B "$RUNNER_TEMP/pr-format-check.py" --event "$GITHUB_EVENT_PATH"
+      - name: Verify job limits, wall times, native evidence, platform receipt and public privacy
+        env:
+          CONFIRMATION_RESULT: ${{ needs.confirmation.result }}
+          CONFIRMATION: ${{ needs.confirmation.outputs.reports }}
+          REPORTS: ${{ needs.checks.outputs.reports }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B "$RUNNER_TEMP/ci-evidence.py" gate
       - name: Require the critical-path review verdict
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          REVIEW_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          REVIEW_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           [[ "$REVIEW_BASE" =~ ^[0-9a-f]{40}$ ]]
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -292,20 +513,27 @@ jobs:
                 (.type + ":" + .name)] | sort | join(" ")'
           }
           expected='file:critical-paths.json file:critical-review.py'
-          base_files=$(review_files "$REVIEW_BASE")
-          if [[ -z "$base_files" ]]; then
-            # Verify the slim runner before the first installation makes the verifier active.
-            python3 --version
-            candidate_files=$(review_files "$GITHUB_SHA")
-            test "$candidate_files" = "$expected"
-            echo 'Critical-path policy installation requires manual workflow review.'
-          else
-            test "$base_files" = "$expected"
-            script="$RUNNER_TEMP/critical-review.py"
-            timeout --kill-after=1s 20s gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$GITHUB_REPOSITORY/contents/.github/critical-review.py?ref=$REVIEW_BASE" > "$script"
-            python3 -I -B "$script"
+          test "$(review_files "$REVIEW_BASE")" = "$expected"
+          if [[ "$(review_files "$GITHUB_SHA")" != "$expected" ]]; then
+            echo 'Candidate policy or verifier missing.' >&2
+            exit 1
           fi
+          script="$RUNNER_TEMP/critical-review.py"
+          timeout --kill-after=1s 20s gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/.github/critical-review.py?ref=$REVIEW_BASE" > "$script"
+          # Parse both configurations as data with the same trusted verifier.
+          python3 -I -B - "$script" <<'PY'
+          import os, runpy, sys
+
+          load = runpy.run_path(sys.argv[1])["load_policy"]
+          repo = "repos/" + os.environ["GITHUB_REPOSITORY"]
+          reviewers, paths = load(repo, os.environ["REVIEW_BASE"])
+          proposed, shadow = load(repo, os.environ["GITHUB_SHA"])
+          if reviewers != proposed or not set(paths).issubset(shadow):
+              sys.exit("Candidate policy changed reviewers or removed protected patterns.")
+          print("Candidate policy preserves the base protections.")
+          PY
+          python3 -I -B "$script"
 
   codeql:
     if: >-
@@ -322,7 +550,7 @@ jobs:
     if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     needs: [codeql]
     runs-on: ubuntu-slim
-    timeout-minutes: 2
+    timeout-minutes: 3
     permissions: {contents: read, security-events: read}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

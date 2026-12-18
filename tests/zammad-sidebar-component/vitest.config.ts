@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 WasalX
+import { resolve } from 'node:path'
+import { globSync, readFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import vue from '@vitejs/plugin-vue'
@@ -45,15 +47,42 @@ const nativeImports = new Map<string, string>([
   ['lodash-es', nativeSupport],
 ])
 
+const timing = JSON.parse(
+  readFileSync(local('../../.github/ci-timings.json'), 'utf8'),
+)
+const timeout =
+  Math.ceil(timing.jobs['build-and-test'].p95_minutes * 60 * 1.5) * 1000
+if (!Number.isSafeInteger(timeout) || timeout <= 0)
+  throw new Error('Invalid sidebar timeout')
+
 export default defineConfig({
   plugins: [
     {
       name: 'wasalx-zammad-fixtures',
       enforce: 'pre',
       resolveId(source, importer) {
+        if (
+          importer &&
+          !importer.includes('/node_modules/') &&
+          /^(?:node:)?(?:playwright|puppeteer|pg|mysql2|undici)(?:\/|$)/u.test(
+            source,
+          )
+        )
+          throw new Error('Unit isolation: ' + source)
+        if (source === './stubs/wasalx-mobile.ts') return local(source)
         if (importer?.startsWith(nativeFixture + '/'))
           return nativeImports.get(source)
         if (source === commonButton) return local('./stubs/CommonButton.vue')
+      },
+      load(id) {
+        // Compile the shipped menu beside the simulated installed native plugin.
+        if (id === local('./stubs/wasalx-mobile.ts'))
+          return readFileSync(
+            local(
+              '../../zammad-package/app/frontend/apps/desktop/components/layout/LayoutSidebar/LeftSidebar/AvatarMenu/plugins/wasalx-mobile.ts',
+            ),
+            'utf8',
+          )
       },
       transform(source, id) {
         if (id !== sidebar) return
@@ -141,8 +170,37 @@ export default defineConfig({
     ],
   },
   test: {
+    provide: {
+      sources: Object.fromEntries(
+        globSync(
+          [
+            '../../zammad-upstream.json',
+            '../../zammad-package/i18n/*.po',
+            '../../zammad-package/app/frontend/**/{routes,wasalx-mobile}.ts',
+            '../../zammad-package/app/frontend/**/{WasalxGroups,WasalxTicketOperations}.vue',
+            '../../zammad-package/app/frontend/shared/wasalx/*.css',
+            '../fixtures/zammad-native-accessibility/**/*',
+            '../fixtures/zammad-7.1.3/**/*',
+          ],
+          { cwd: local('.') },
+        )
+          .map((path) => resolve(local('.'), path))
+          .filter((path) => statSync(path).isFile())
+          .map((path) => [path, readFileSync(path, 'utf8')]),
+      ),
+    },
+    allowOnly: false,
+    passWithNoTests: false,
+    retry: 0,
+    // Never increase the framework defaults to accommodate a slow test.
+    testTimeout: Math.min(timeout, 5000),
+    hookTimeout: Math.min(timeout, 10000),
+    teardownTimeout: Math.min(timeout, 10000),
+    fakeTimers: { now: Date.UTC(2026, 0, 1) },
     environment: 'jsdom',
     globals: true,
+    pool: 'vmThreads',
+    slowTestThreshold: 200,
     include: [
       'TicketSidebarWasalx.test.ts',
       'WasalxGroups.test.ts',

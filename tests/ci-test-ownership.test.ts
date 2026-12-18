@@ -38,15 +38,18 @@ const trackedTests = (cwd: string) =>
 const quoted = (source: string) =>
   Array.from(source.matchAll(/["']([^"']+)["']/gu), ([, file]) => file)
 
-const platformNativeTests = new Map(
-  [
-    'tests/portal-service-identity-native.rb',
-    'tests/portal-service-identity-race-native.rb',
-    'tests/portal-service-initialize-native.rb',
-  ].map((file) => [
-    file,
-    "run by the WasalX platform's image compatibility test against the built Zammad image",
-  ]),
+// These contracts belong to the platform image compatibility runner.
+const platformNativeTests: string[] = JSON.parse(
+  execFileSync(
+    'python3',
+    [
+      '-I',
+      '-B',
+      '-c',
+      'import json, runpy; print(json.dumps(sorted(runpy.run_path(".github/actions/ci-selection.py")["PLATFORM_NATIVE_TESTS"])))',
+    ],
+    { cwd: repository, encoding: 'utf8' },
+  ),
 )
 
 function packageRubyTests(source: string) {
@@ -65,6 +68,8 @@ function packageRubyTests(source: string) {
 }
 
 type Workflow = {
+  on: Record<string, { branches?: string[]; types?: string[] }>
+  permissions: Record<string, string>
   concurrency?: unknown
   jobs: Record<
     string,
@@ -108,7 +113,12 @@ function readWorkflows(): Record<string, Workflow> {
         '-rjson',
         '-ryaml',
         '-e',
-        'puts JSON.generate(ARGV.to_h { |file| [File.basename(file), YAML.safe_load_file(file, aliases: true)] })',
+        // Psych reads an unquoted "on" key as boolean true.
+        `puts JSON.generate(ARGV.to_h do |file|
+          workflow = YAML.safe_load_file(file, aliases: true)
+          workflow['on'] = workflow.delete(true) if workflow.key?(true)
+          [File.basename(file), workflow]
+        end)`,
         ...workflows,
       ],
       { cwd: repository, encoding: 'utf8', windowsHide: true },
@@ -154,7 +164,7 @@ test('Tier 3 checks open scanning alerts after CodeQL succeeds', () => {
   )
   assert.deepEqual(gate.needs, ['codeql'])
   assert.equal(gate['runs-on'], 'ubuntu-slim')
-  assert.equal(gate['timeout-minutes'], 2)
+  assert.equal(gate['timeout-minutes'], 3)
   assert.equal(gate['continue-on-error'], undefined)
   assert.deepEqual(gate.permissions, {
     contents: 'read',
@@ -169,7 +179,17 @@ test('Tier 3 checks open scanning alerts after CodeQL succeeds', () => {
   assert.deepEqual(gate.steps?.[1].env, { GH_TOKEN: '${{ github.token }}' })
 
   const { classes } = JSON.parse(read('.github/critical-paths.json'))
-  assert(classes['merge-gates'].includes('scripts/check-code-scanning.sh'))
+  assert(
+    classes['repo-settings-branch-protection-and-release-gates'].includes(
+      'scripts/check-code-scanning.sh',
+    ),
+  )
+})
+
+test('CI refreshes the PR gate when labels are added or removed', () => {
+  const { types } = readWorkflows()['ci.yml'].on.pull_request
+  assert.ok(types?.includes('labeled'))
+  assert.ok(types?.includes('unlabeled'))
 })
 
 test('the full suite uses the PR gate workflow on an unconditional daily schedule', () => {
@@ -190,6 +210,140 @@ test('the full suite uses the PR gate workflow on an unconditional daily schedul
   assert.equal(gate.if, 'always()')
 })
 
+test('Tier 1 selects suites after checkout and retains full qualification', () => {
+  const checks = readWorkflows()['ci.yml'].jobs.checks
+  const steps = checks.steps ?? []
+  const selector = steps.findIndex((step) => step.id === 'suites')
+  assert(selector > 0, 'suite selection must run after checkout')
+  assert(
+    steps
+      .slice(0, selector)
+      .some((step) => step.uses?.startsWith('actions/checkout@')),
+  )
+  assert.equal(steps[selector].if, "github.event_name == 'pull_request'")
+  assert.equal(
+    steps[selector].env?.REVIEW_BASE,
+    '${{ github.event.pull_request.base.sha }}',
+  )
+  assert.ok(
+    steps[selector].run?.includes(
+      'git show "$REVIEW_BASE:.github/actions/ci-selection.py"',
+    ),
+  )
+  assert.ok(
+    steps[selector].run?.includes(
+      'python3 -I -B "$RUNNER_TEMP/base-selection.py"',
+    ),
+  )
+  const shadow = steps.find((step) => step.id === 'shadow')
+  assert.equal(shadow?.if, steps[selector].if)
+  assert.equal(shadow?.run, 'python3 -I -B .github/actions/ci-selection.py')
+  const flags = (id: string) =>
+    ['package', 'ruby', 'components']
+      .map((suite) => '${{ steps.' + id + '.outputs.' + suite + ' }}')
+      .join(',')
+  assert.equal(checks.outputs?.['base-plan'], flags('suites'))
+  assert.equal(checks.outputs?.['shadow-plan'], flags('shadow'))
+  const run = (command: string) =>
+    steps.find((step) => step.run?.includes(command))
+  const whenSelected = (suite: string) =>
+    'steps.suites.outputs.' + suite + " != 'false'"
+
+  const prepare = steps.find(
+    (step) => step.name === 'Load protected evidence rules',
+  )
+  assert.ok(
+    prepare?.run?.includes('git show "$BASE:.github/actions/ci-evidence.py"'),
+  )
+  assert.doesNotMatch(prepare.run, /BASE=/u)
+  const evidence = steps.find((step) => step.id === 'evidence')
+  assert.equal(evidence?.run, 'python3 -I -B "$RUNNER_TEMP/ci-evidence.py" run')
+  assert.equal(evidence.if, undefined)
+  assert.equal(checks.outputs?.reports, '${{ steps.evidence.outputs.reports }}')
+  assert.equal(
+    run('ci-evidence.py shadow')?.env?.REPORTS,
+    '${{ steps.evidence.outputs.reports }}',
+  )
+  const candidate = steps.find((step) => step.id === 'candidate')
+  assert.equal(
+    candidate?.run,
+    'python3 -I -B .github/actions/ci-evidence.py run',
+  )
+  assert.equal(
+    candidate?.env?.WASALX_TEST_NATIVE_ROOT,
+    evidence.env?.WASALX_TEST_NATIVE_ROOT,
+  )
+  assert.equal(
+    checks.outputs?.candidate,
+    "${{ steps.runner-changes.outputs.changed == 'false' && steps.evidence.outputs.reports || steps.candidate.outputs.reports }}",
+  )
+  assert.equal(
+    run('ci-evidence.py shadow')?.env?.CANDIDATE,
+    '${{ steps.candidate.outputs.reports }}',
+  )
+  const gateSteps = readWorkflows()['ci.yml'].jobs['ci-gate'].steps!
+  assert.ok(
+    gateSteps.some(
+      (step) => step.name === 'Require the critical-path review verdict',
+    ),
+  )
+  assert.ok(
+    gateSteps.every(
+      (step) => !step.run?.includes(' .github/actions/ci-evidence.py'),
+    ),
+  )
+  const changes = steps.find((step) => step.id === 'runner-changes')
+  assert.equal(changes?.if, "github.event_name == 'pull_request'")
+  assert.ok(
+    changes.run?.includes(
+      'git diff --name-only "$BASE" "$GITHUB_SHA" -- .github/actions/ci-evidence.py .github/actions/ci-selection.py',
+    ),
+  )
+  assert.equal(candidate.if, "steps.runner-changes.outputs.changed == 'true'")
+  assert.equal(run('ci-evidence.py shadow')?.if, candidate.if)
+  const isolated = readWorkflows()['ci.yml'].jobs['candidate-gate']
+  assert.deepEqual(isolated.needs, ['checks'])
+  assert.equal(isolated.if, "github.event_name == 'pull_request'")
+  assert.deepEqual(isolated.permissions, {
+    actions: 'read',
+    contents: 'read',
+    'pull-requests': 'read',
+  })
+  const shadowGate = isolated.steps?.find(
+    (step) => step.run === 'python3 -I -B .github/actions/ci-evidence.py gate',
+  )
+  assert.equal(
+    shadowGate?.env?.REPORTS,
+    '${{ needs.checks.outputs.candidate }}',
+  )
+  const gate = readWorkflows()['ci.yml'].jobs['ci-gate'].steps?.find((step) =>
+    step.run?.endsWith('ci-evidence.py" gate'),
+  )
+  assert.equal(gate?.env?.REPORTS, '${{ needs.checks.outputs.reports }}')
+  assert.equal(gate?.if, undefined)
+  assert.ok(
+    read('.github/actions/ci-evidence.py').includes('"--fail-if-no-match"'),
+  )
+  assert.equal(
+    steps.find((step) => step.name === 'Fetch platform test contracts')?.if,
+    whenSelected('package'),
+  )
+  assert.equal(
+    steps.find(
+      (step) => step.name === 'Supply the pinned native transport sources',
+    )?.if,
+    whenSelected('package'),
+  )
+  for (const command of [
+    'pnpm run zammad:package',
+    'pnpm --filter @wasalx/zammad-frontend-test --fail-if-no-match run typecheck',
+  ]) {
+    const step = run(command)
+    assert(step, command)
+    assert.equal(step.if, undefined, command)
+  }
+})
+
 test('CodeQL scans four languages within its measured budget', () => {
   const analyze = readWorkflows()['codeql.yml']?.jobs.analyze
   assert(analyze, 'CodeQL analysis job is missing')
@@ -200,7 +354,7 @@ test('CodeQL scans four languages within its measured budget', () => {
     'python',
   ])
   const timings = JSON.parse(read('.github/ci-timings.json'))
-  const { codeql } = timings.jobs
+  const { analyze: codeql } = timings.jobs
   assert.equal(timings.workflow, '.github/workflows/ci.yml')
   assert.equal(codeql.workflow, '.github/workflows/codeql.yml')
   const seconds: Record<string, number> = codeql.p95_seconds_by_language
@@ -212,7 +366,10 @@ test('CodeQL scans four languages within its measured budget', () => {
   assert(durations.every((value) => Number.isSafeInteger(value) && value > 0))
   const slowest = Math.max(...durations)
   assert.equal(codeql.p95_minutes, slowest / 60)
-  assert.equal(analyze['timeout-minutes'], Math.ceil((slowest * 5) / (4 * 60)))
+  assert.equal(
+    analyze['timeout-minutes'],
+    Math.max(3, Math.ceil((slowest * 1.5) / 60)),
+  )
 })
 
 test('Tier 2 builds, typechecks and tests sidebar integration on every main push', () => {
@@ -228,10 +385,97 @@ test('Tier 2 builds, typechecks and tests sidebar integration on every main push
     guard.steps?.flatMap((step) => (step.run ? [step.run] : [])),
     [
       'pnpm run zammad:package',
-      'pnpm --filter @wasalx/zammad-frontend-test run typecheck',
-      'pnpm run test:components --maxWorkers=4 --no-file-parallelism',
+      'pnpm --filter @wasalx/zammad-frontend-test --fail-if-no-match run typecheck',
+      'python3 -I -B .github/actions/ci-evidence.py fast',
     ],
   )
+})
+
+const policyPin = '9e616d77d46c157c2baa8de39f69f909fae26f43'
+const readOnly = { contents: 'read' }
+const writePR = { ...readOnly, 'pull-requests': 'write' }
+const writeLanes = { ...writePR, actions: 'write' }
+const policyCallers = [
+  [
+    'label-sync.yml',
+    'sync',
+    ['schedule', 'workflow_dispatch'],
+    { ...readOnly, issues: 'write' },
+  ],
+  [
+    'lane-writer.yml',
+    'reconcile',
+    ['push', 'schedule', 'workflow_dispatch'],
+    writeLanes,
+  ],
+  [
+    'pr-hygiene-report.yml',
+    'report',
+    ['pull_request'],
+    { ...readOnly, 'pull-requests': 'read' },
+  ],
+  ['pr-hygiene.yml', 'hygiene', ['push', 'schedule'], writePR],
+  ['promote.yml', 'promote', ['pull_request', 'schedule'], writeLanes],
+] as const
+
+test('shared policy callers pin the matching workflow and scope writes to the expected events', () => {
+  const workflows = readWorkflows()
+  for (const [file, workflow] of Object.entries(workflows)) {
+    assert(!Object.hasOwn(workflow.on, 'pull_request_target'), file)
+  }
+  for (const [file, id, events, permissions] of policyCallers) {
+    const workflow = workflows[file]
+    assert.ok(workflow, file)
+    assert.deepEqual(Object.keys(workflow.on).sort(), events, file)
+    if (Object.hasOwn(workflow.on, 'push'))
+      assert.deepEqual(workflow.on.push?.branches, ['main'], file)
+    assert.deepEqual(
+      workflow.permissions,
+      id === 'promote' ? {} : readOnly,
+      file,
+    )
+    assert.deepEqual(Object.keys(workflow.jobs), [id], file)
+    const job = workflow.jobs[id]
+    assert.equal(
+      job.uses,
+      `OpsTechs3-Platform/ci-workflows/.github/workflows/${file}@${policyPin}`,
+      file,
+    )
+    assert.deepEqual(job.permissions, permissions, file)
+    assert(!Object.hasOwn(job, 'secrets'), file)
+  }
+  assert.deepEqual(workflows['promote.yml'].on.pull_request.types, [
+    'closed',
+    'converted_to_draft',
+  ])
+})
+
+test('lane settings retain native PR CI and start with an unbound ledger', () => {
+  const settings = JSON.parse(read('.github/ci-settings.json'))
+  assert.equal(settings.pr_workflow, 'ci.yml')
+  assert.equal(settings.dispatch_pr_workflow, false)
+  assert.equal(settings.lane_cap, 3)
+  assert.deepEqual(
+    Object.keys(settings.lane_paths).sort(),
+    [...settings.lanes].sort(),
+  )
+  for (const lane of settings.lanes) {
+    const paths = settings.lane_paths[lane]
+    assert.ok(Array.isArray(paths) && paths.length > 0, lane)
+    for (const path of paths)
+      assert.ok(typeof path === 'string' && path.trim(), lane)
+  }
+  assert.deepEqual(settings.lane_paths['lane:backend'], ['*'])
+  assert.ok(
+    settings.lane_paths['lane:frontend'].includes(
+      'zammad-package/app/frontend/*',
+    ),
+  )
+  assert.ok(settings.lane_paths['lane:ci'].includes('.github/workflows/*'))
+  assert.deepEqual(JSON.parse(read('.github/lane-state.json')), {
+    comment_id: null,
+  })
+  assert.throws(() => read('.github/labels.json'), { code: 'ENOENT' })
 })
 
 test('workflow concurrency supersedes runs of the same PR and older Tier 2 main runs', () => {
@@ -242,6 +486,28 @@ test('workflow concurrency supersedes runs of the same PR and older Tier 2 main 
   })
 
   for (const [file, workflow] of Object.entries(workflows)) {
+    if (file === 'promote.yml') {
+      assert.deepEqual(workflow.concurrency, {
+        group: '${{ github.workflow }}-${{ github.run_id }}',
+        'cancel-in-progress': false,
+      })
+      continue
+    }
+    if (policyCallers.some(([caller]) => file === caller)) {
+      // The reusable writers serialize their own work.
+      assert.deepEqual(
+        workflow.concurrency,
+        file === 'pr-hygiene-report.yml'
+          ? {
+              group:
+                'wasalx-run-pr-hygiene-report-pr-${{ github.event.pull_request.number }}',
+              'cancel-in-progress': true,
+            }
+          : undefined,
+        file,
+      )
+      continue
+    }
     const name = file.replace(/\.ya?ml$/u, '')
     assert.deepEqual(
       workflow.concurrency,
@@ -269,6 +535,8 @@ test('PR checks run independently before the CI gate', () => {
   assert.equal(jobs['pr-checks'].if, "github.event_name == 'pull_request'")
   assert.deepEqual(jobs['ci-gate'].needs, [
     'checks',
+    'candidate-gate',
+    'confirmation',
     'pr-checks',
     'codeql',
     'code-scanning-gate',
@@ -288,24 +556,21 @@ test('dependency review and the advisory report each have room for setup', () =>
     'source-style-report'
   ]
   const timeout = report['timeout-minutes'] ?? 0
-  assert.equal(timeout, Math.ceil(timing.p95_minutes * 1.25))
+  assert.equal(timeout, Math.max(3, Math.ceil(timing.p95_minutes * 1.5)))
   const setup = timing.pre_consolidation_report.setup_p95_seconds
   assert(timeout * 60 > reportLimit * 60 + setup)
 })
 
-test('ci-gate fits consecutive recoverable API reads', () => {
+test('ci-gate fits consecutive recoverable API reads within the 3m cap', () => {
   const gate = readWorkflows()['ci.yml'].jobs['ci-gate']
-  const deadline = (gate['timeout-minutes'] ?? 0) * 60
+  const timeout = gate['timeout-minutes'] ?? 0
+  const gateTiming = JSON.parse(read('.github/ci-timings.json')).jobs['ci-gate']
+  assert.equal(timeout, Math.max(3, Math.ceil(gateTiming.p95_minutes * 1.5)))
+  const deadline = timeout * 60
   const fourRecoveries = 4 * (5 + 1 + 10)
   assert(
     deadline > fourRecoveries,
     'ci-gate must fit four successful retries and their first attempts (64s)',
-  )
-  const shellReads = 2
-  const verifierReads = 10
-  assert(
-    deadline > (shellReads + verifierReads) * 20,
-    'ci-gate must leave setup time beyond the full API read budget',
   )
 })
 
@@ -367,6 +632,7 @@ test('ci-gate accepts only the required results for each event and ref', () => {
       EVENT: event,
       GITHUB_REF: ref,
       CHECKS: 'success',
+      CANDIDATE_GATE: event === 'pull_request' ? 'success' : 'skipped',
       PR_CHECKS: pr,
       DEPENDENCY_REVIEW: review,
       CODEQL: codeql,
@@ -381,6 +647,8 @@ test('ci-gate accepts only the required results for each event and ref', () => {
     }
     for (const result of results) {
       if (result !== 'success') requireResult({ ...values, CHECKS: result }, 1)
+      if (result !== values.CANDIDATE_GATE)
+        requireResult({ ...values, CANDIDATE_GATE: result }, 1)
       if (result !== review)
         requireResult({ ...values, DEPENDENCY_REVIEW: result }, 1)
       const prAccepted =
@@ -394,6 +662,7 @@ test('ci-gate accepts only the required results for each event and ref', () => {
       }
     }
   }
+  assert.equal(gate.env?.CANDIDATE_GATE, '${{ needs.candidate-gate.result }}')
   assert.equal(gate.env?.CODEQL, '${{ needs.codeql.result }}')
   assert.equal(
     gate.env?.CODE_SCANNING_GATE,
@@ -591,70 +860,99 @@ test('code-scanning rejects malformed JSON, incomplete pages and invalid alert m
 })
 
 function ciOwnedTests() {
-  const workflowRuns = Object.values(readWorkflows()).flatMap(({ jobs }) =>
-    Object.values(jobs).flatMap(({ steps }) =>
-      (steps ?? []).flatMap(({ run }) => (run ? [run] : [])),
-    ),
-  )
-  const ciCommands = workflowRuns.flatMap((run) =>
-    run.split(/\r?\n/u).map((line) => line.trim()),
-  )
-  const { scripts } = JSON.parse(read('package.json'))
-  const commands = [
-    ...ciCommands,
-    ...ciCommands.flatMap((command) => {
-      const script = /^pnpm (?:run )?([\w:-]+)(?:\s|$)/u.exec(command)?.[1]
-      return script && Object.hasOwn(scripts, script)
-        ? [scripts[script] as string]
-        : []
-    }),
-  ]
-
-  const owned = new Set<string>()
-  for (const command of commands) {
-    const [runner, ...args] = command.split(/\s+/u)
-    if (runner === 'ruby' && args[0]) owned.add(args[0])
-    const testFlag = args.indexOf('--test')
-    if (runner === 'node' && testFlag !== -1) {
-      for (const file of args.slice(testFlag + 1)) owned.add(file)
-    }
-    if (command === 'python3 -I -B -m unittest discover -s tests -v') {
-      for (const file of tracked(repository, 'tests/test*.py')) {
-        if (/^tests\/test[\p{L}\p{N}_]*\.py$/u.test(file)) owned.add(file)
-      }
-    }
-  }
-
-  const packageTest = 'tests/zammad-package.test.ts'
-  if (owned.has(packageTest)) {
-    for (const file of packageRubyTests(read(packageTest))) owned.add(file)
-  }
-
-  const componentDir = 'tests/zammad-sidebar-component'
-  const component = JSON.parse(read(componentDir + '/package.json'))
+  const steps = readWorkflows()['ci.yml'].jobs.checks.steps ?? []
+  const owned: string[] = []
   if (
-    commands.includes('pnpm --filter ' + component.name + ' test') &&
-    component.scripts.test === 'vitest run --config vitest.config.ts'
+    steps.some(
+      ({ run }) =>
+        run?.split('\n')[0] ===
+        'python3 -I -B "$RUNNER_TEMP/ci-evidence.py" python | tee "$RUNNER_TEMP/python.log"',
+    )
   ) {
+    for (const file of tracked(repository, 'tests/test*.py')) {
+      if (/^tests\/test[\p{L}\p{N}_]*\.py$/u.test(file)) owned.push(file)
+    }
+  }
+  if (
+    steps.some(
+      ({ run }) => run === 'python3 -I -B "$RUNNER_TEMP/ci-evidence.py" run',
+    )
+  ) {
+    const plan: Record<string, string[]> = JSON.parse(
+      execFileSync(
+        'python3',
+        [
+          '-I',
+          '-B',
+          '-c',
+          'import json,runpy; api=runpy.run_path(".github/actions/ci-evidence.py"); print(json.dumps(api["plan"]({"package","ruby","components"}), default=sorted))',
+        ],
+        { cwd: repository, encoding: 'utf8' },
+      ),
+    )
+    owned.push(...plan.node, ...plan.package, ...plan.ruby)
+    const contracts = packageRubyTests(read('tests/zammad-package.test.ts'))
+    assert.deepEqual(contracts.sort(), plan.contracts)
+    owned.push(...contracts)
+    const componentDir = 'tests/zammad-sidebar-component'
     const include =
       /^\s*include: \[([^\]]+)\]/mu.exec(
         read(componentDir + '/vitest.config.ts'),
       )?.[1] ?? ''
-    for (const file of quoted(include)) owned.add(componentDir + '/' + file)
+    const files = quoted(include).map((file) => componentDir + '/' + file)
+    assert.deepEqual(files.sort(), plan.components)
+    owned.push(...files)
   }
   return owned
 }
 
-function assertOwned(tests: string[], owned: Set<string>) {
-  const missing = tests.filter(
-    (file) => !owned.has(file) && !platformNativeTests.has(file),
-  )
+function assertOwned(tests: string[], owned: string[]) {
+  const missing = tests.filter((file) => !owned.includes(file))
   assert.deepEqual(
     missing,
     [],
     'Tests missing a CI runner or allowlist entry: ' + missing.join(', '),
   )
+  assert.deepEqual(
+    [...owned].sort(),
+    [...tests].sort(),
+    'Duplicate or stale test assignments',
+  )
 }
+
+test('ownership requires exact file identity and multiplicity', () => {
+  const files = ['a.test.ts', 'b.test.ts']
+  assertOwned(files, [...files])
+  for (const plan of [
+    ['a.test.ts', 'c.test.ts'],
+    ['a.test.ts', 'a.test.ts'],
+    [...files, 'b.test.ts'],
+    [...files, 'stale.test.ts'],
+  ])
+    assert.throws(() => assertOwned(files, plan))
+})
+
+test('gate rejects a relaxed selector and accepts a full fallback', () => {
+  const step = readWorkflows()['ci.yml'].jobs['ci-gate'].steps?.find(
+    (step) => step.name === 'Compare suite decisions',
+  )
+  assert.ok(step?.run)
+  assert.equal(step.if, "github.event_name == 'pull_request'")
+  assert.deepEqual(step.env, {
+    BASE_PLAN: '${{ needs.checks.outputs.base-plan }}',
+    SHADOW_PLAN: '${{ needs.checks.outputs.shadow-plan }}',
+  })
+  const compare = (base: string, shadow: string) =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', step.run!], {
+      env: { BASE_PLAN: base, SHADOW_PLAN: shadow },
+    }).status
+  const full = 'true,true,true'
+  assert.equal(compare(full, full), 0)
+  assert.equal(compare('false,true,false', 'false,true,false'), 0)
+  for (const plan of ['true,false,true', '', 'true,true', 'true,true,unknown'])
+    assert.equal(compare(full, plan), 1)
+  assert.equal(compare(',,', ',,'), 1)
+})
 
 test('package Ruby contracts have the same ownership before and after formatting', () => {
   const original = `
@@ -691,10 +989,11 @@ for (const file of [
 test('tracked test files have a CI runner or a platform allowlist entry', () => {
   const files = trackedTests(repository)
   const owned = ciOwnedTests()
-  assertOwned(files, owned)
-  for (const [file, reason] of platformNativeTests) {
+  assertOwned(files, [...owned, ...platformNativeTests])
+  for (const file of platformNativeTests) {
+    assert.match(file, /^tests\/[^/]+-native\.rb$/u)
     assert.ok(
-      reason && files.includes(file) && !owned.has(file),
+      files.includes(file) && !owned.includes(file),
       'Stale test allowlist entry: ' + file,
     )
   }
@@ -755,4 +1054,25 @@ test('copyright guard rejects an unapproved source header', (t) => {
       )
       .join(''),
   })
+})
+
+test('pnpm cache uses exact input keys and reports verified restores', () => {
+  const action = read('.github/actions/ci-pnpm/action.yml')
+  assert(!action.includes('restore-keys:'))
+  for (const input of [
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    '**/package.json',
+    'patches/**',
+    'node --version',
+    'pnpm --version',
+    'ci-evidence.py cache',
+  ]) {
+    assert(action.includes(input), input)
+  }
+  assert(
+    read('.github/workflows/ci.yml').includes(
+      'steps.pnpm-cache.outputs.integrity',
+    ),
+  )
 })

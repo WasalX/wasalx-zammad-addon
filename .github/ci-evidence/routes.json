@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "repo": "WasalX/wasalx-zammad-addon",
+  "required": [
+    "ci.pr_feedback",
+    "ci.job_wait",
+    "ci.job_setup",
+    "ci.tier3_wall_clock",
+    "ci.job_limits",
+    "ci.shard_skew",
+    "ci.low_reduction_ratio"
+  ],
+  "rules": {
+    "ci.pr_feedback": "synthetic:Delivery",
+    "ci.job_wait": "synthetic:Delivery",
+    "ci.job_setup": "synthetic:Delivery",
+    "ci.tier3_wall_clock": "synthetic:Delivery",
+    "ci.job_limits": "synthetic:Delivery",
+    "ci.shard_skew": "synthetic:Delivery",
+    "ci.low_reduction_ratio": "synthetic:Delivery",
+    "ci.drift": "synthetic:Delivery"
+  },
+  "all_failures": "synthetic:Delivery",
+  "monitor_faults": "synthetic:alternate",
+  "max_age_hours": 24,
+  "deduplicate": ["repo", "id", "condition"],
+  "recovery": "fresh_complete",
+  "recurrence": "realert",
+  "retain_unsent": true,
+  "healthy_llm_turns": 0,
+  "review": {
+    "window_days": 30,
+    "fields": ["repo", "id", "through_utc", "distinct_confirmed_defects", "escapes", "false_positives", "runner_minutes", "added_feedback_seconds", "checker_seconds", "monitor_seconds"]
+  }
+}

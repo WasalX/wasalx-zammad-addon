@@ -77,10 +77,7 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
     'ci-gate',
     'Require the critical-path review verdict',
   )
-  assert.equal(
-    step.if,
-    "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
-  )
+  assert.equal(step.if, "github.event_name == 'pull_request'")
   assert.equal(step.shell, 'bash')
   assert.equal(step['continue-on-error'], undefined)
 
@@ -160,7 +157,48 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
   }
   const packageSource = 'zammad-package/package-source.json'
   const missing = /needs a VERDICT: GO/u
+  const relaxed = structuredClone(policy)
+  delete relaxed.classes.production
+  const additive = structuredClone(policy)
+  additive.classes.production.push('new/file')
+  const policyCases = [
+    ['deleted policy even with GO', null, [go], /Candidate policy/u],
+    ['relaxed policy even with GO', relaxed, [go], /Candidate policy/u],
+    [
+      'candidate cannot authorize its own reviewer',
+      { ...policy, reviewerAccountIds: [123] },
+      [go],
+      /Candidate policy/u,
+    ],
+    ['additive policy without GO', additive, [], missing],
+    ['additive policy with GO', additive, [go], undefined],
+  ] as const
   const cases = [
+    ...policyCases.map(
+      ([name, proposed, comments, failure]) =>
+        [
+          name,
+          policyPath,
+          comments,
+          failure,
+          'pull_request',
+          '',
+          'once',
+          proposed,
+        ] as const,
+    ),
+    ...[
+      '.github/ci-timings.json',
+      '.github/ci-settings.json',
+      '.github/test-inventory.json',
+      '.github/ci-exceptions.json',
+      '.github/actions/ci-evidence.py',
+      '.github/evidence/results.json',
+      'scripts/check-changed.py',
+      'tests/zammad-package.test.ts',
+      'tests/zammad-sidebar-component/vitest.config.ts',
+      'tests/zammad-sidebar-component/tsconfig.json',
+    ].map((path) => [path + ' without GO', path, [], missing] as const),
     ['package source without a GO', packageSource, [], missing],
     ['same package source change with an exact-head GO', packageSource, [go]],
     [
@@ -170,8 +208,8 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       missing,
     ],
     [
-      'route and permission change without a GO',
-      'zammad-package/app/frontend/apps/desktop/pages/wasalx-groups/routes.ts',
+      'server route and permission change without a GO',
+      'zammad-package/config/routes/wasalx.rb',
       [],
       missing,
     ],
@@ -182,58 +220,76 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       missing,
     ],
     [
+      'secrets and delegation change without a GO',
+      'zammad-package/lib/wasalx/portal_delegation.rb',
+      [],
+      missing,
+    ],
+    [
       'tracked package change without a GO',
       'build/zammad/wasalx-0.5.36.zpm',
       [],
       missing,
     ],
     [
+      'workflow gate change without a GO',
+      '.github/workflows/ci.yml',
+      [],
+      missing,
+    ],
+    [
+      'code-scanning gate script without a GO',
+      'scripts/check-code-scanning.sh',
+      [],
+      missing,
+    ],
+    [
+      'outbound message admission change without a GO',
+      'zammad-package/app/models/ticket/article/enqueue_communicate_wasalx_job.rb',
+      [],
+      missing,
+    ],
+    [
+      'reply preview authorization change without a GO',
+      'zammad-package/lib/wasalx/reply_preview.rb',
+      [],
+      missing,
+    ],
+    [
+      'source style gate script without a GO',
+      'scripts/check-source-style.py',
+      [],
+      missing,
+    ],
+    ['selector test without a GO', 'tests/test_ci_selection.py', [], missing],
+    [
+      'routine frontend UI route change without a GO',
+      'zammad-package/app/frontend/apps/desktop/pages/wasalx-groups/routes.ts',
+      [],
+    ],
+    [
+      'routine frontend view change without a GO',
+      'zammad-package/app/frontend/apps/desktop/pages/wasalx-groups/views/WasalxGroups.vue',
+      [],
+    ],
+    [
       'compatibility metadata change without a GO',
       'zammad-package/compatibility-artifacts.json',
       [],
-      missing,
     ],
     [
       'historical source change without a GO',
       'historical-source/0.5.36/config/routes/wasalx.rb',
       [],
-      missing,
     ],
     ['workspace change without a GO', 'pnpm-workspace.yaml', [], missing],
+    ['Zammad compatibility pin without a GO', 'zammad-upstream.json', []],
     [
-      'queued package source without a GO',
-      packageSource,
-      [],
-      missing,
-      'merge_group',
-    ],
-    [
-      'queued package source with a GO on the PR head',
-      packageSource,
-      [go],
-      undefined,
-      'merge_group',
-    ],
-    [
-      'Zammad compatibility pin without a GO',
-      'zammad-upstream.json',
-      [],
-      missing,
-    ],
-    [
-      'Zammad accessibility manifest without a GO',
+      'Zammad accessibility fixture without a GO',
       'tests/fixtures/zammad-native-accessibility/source.json',
       [],
-      missing,
     ],
-    [
-      'queued Zammad accessibility source without a GO',
-      'tests/fixtures/zammad-native-accessibility/app/frontend/apps/desktop/styles/tokens.css',
-      [],
-      missing,
-      'merge_group',
-    ],
-    ['docs-only change without a GO', 'README.md', []],
+    ['docs-only change without a GO', 'SECURITY.md', []],
     ['root package.json dependency update without a GO', 'package.json', []],
     [
       'sidebar package.json dependency update without a GO',
@@ -255,7 +311,7 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       packageSource,
       [go],
       undefined,
-      'merge_group',
+      'pull_request',
       `${repo}/pulls/1/files?per_page=100`,
     ],
     [
@@ -263,7 +319,7 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
       packageSource,
       [go],
       /Critical review gate failed/u,
-      'merge_group',
+      'pull_request',
       `${repo}/pulls/1/files?per_page=100`,
       'always',
     ],
@@ -276,6 +332,7 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
     event = 'pull_request',
     retryEndpoint = '',
     retryMode = 'once',
+    proposed = policy,
   ] of cases) {
     await t.test(name, () => {
       const queued = event === 'merge_group'
@@ -284,11 +341,21 @@ test('ci-gate requires a reviewer GO for risk paths', async (t) => {
         : { pull_request: pr }
       writeFileSync(eventPath, JSON.stringify(eventPayload))
       writeFileSync(fixture + '.attempts', '')
-      const files = [[{ filename: path, status: 'modified' }]]
+      const deleted = proposed === null
+      const files = [
+        [{ filename: path, status: deleted ? 'removed' : 'modified' }],
+      ]
       writeFileSync(
         fixture,
         JSON.stringify({
           graphql: queueEntry,
+          [`${repo}/contents/.github?ref=${candidate}`]: [
+            ...(deleted ? [] : [{ name: 'critical-paths.json', type: 'file' }]),
+            { name: 'critical-review.py', type: 'file' },
+          ],
+          [`${repo}/contents/${policyPath}?ref=${candidate}`]: deleted
+            ? null
+            : proposed,
           [`${repo}/contents/.github?ref=${base}`]: [
             { name: 'critical-paths.json', type: 'file' },
             { name: 'critical-review.py', type: 'file' },
@@ -361,7 +428,9 @@ const expectedManifestContracts: Record<string, Record<string, unknown>> = {
       'zammad:package': 'node scripts/build-zammad-package.mjs',
       'test:package':
         'node --experimental-strip-types --test tests/zammad-package.test.ts tests/ci-test-ownership.test.ts',
-      'test:components': 'pnpm --filter @wasalx/zammad-frontend-test test',
+      'test:components':
+        'pnpm --filter @wasalx/zammad-frontend-test --fail-if-no-match test',
+      'check:changed': 'python3 -I -B scripts/check-changed.py',
     },
   },
   'tests/zammad-sidebar-component/package.json': {

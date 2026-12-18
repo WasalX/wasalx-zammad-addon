@@ -36,6 +36,8 @@ def commit_sha(value):
     return value
 
 
+# ci-gate also imports this base parser for the shadow policy. Only check()
+# resolves verdicts, always with the protected base's reviewer identities.
 def load_policy(repo, base):
     config = github(
         "-H",

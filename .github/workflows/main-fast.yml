@@ -14,15 +14,48 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps:
+    timeout-minutes: 3
+    outputs:
+      confirm: ${{ steps.fast.outputs.confirm }}
+      reports: ${{ steps.fast.outputs.reports }}
+    steps: &measure
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: ./.github/actions/ci-pnpm
       - name: Build the add-on package
         run: pnpm run zammad:package
       - name: Typecheck the sidebar
-        run: pnpm --filter @wasalx/zammad-frontend-test run typecheck
+        run: pnpm --filter @wasalx/zammad-frontend-test --fail-if-no-match run typecheck
       - name: Test sidebar integration
-        run: pnpm run test:components --maxWorkers=4 --no-file-parallelism
+        id: fast
+        env:
+          COST_PRIMARY: ${{ github.job == 'build-and-test' }}
+        run: python3 -I -B .github/actions/ci-evidence.py fast
+
+  fast-confirmation:
+    needs: [build-and-test]
+    if: needs.build-and-test.outputs.confirm == 'true' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      reports: ${{ steps.fast.outputs.reports }}
+    steps: *measure
+
+  fast-final:
+    needs: [build-and-test, fast-confirmation]
+    if: ${{ !cancelled() && needs.build-and-test.outputs.confirm == 'true' }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    permissions: {contents: read, actions: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - env:
+          REPORTS: ${{ needs.build-and-test.outputs.reports }}
+          CONFIRMATION: ${{ needs.fast-confirmation.outputs.reports }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B .github/actions/ci-evidence.py fast-final
