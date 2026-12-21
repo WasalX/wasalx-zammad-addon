@@ -47,14 +47,6 @@ const nativeImports = new Map<string, string>([
   ['lodash-es', nativeSupport],
 ])
 
-const timing = JSON.parse(
-  readFileSync(local('../../.github/ci-timings.json'), 'utf8'),
-)
-const timeout =
-  Math.ceil(timing.jobs['build-and-test'].p95_minutes * 60 * 1.5) * 1000
-if (!Number.isSafeInteger(timeout) || timeout <= 0)
-  throw new Error('Invalid sidebar timeout')
-
 export default defineConfig({
   plugins: [
     {
@@ -193,9 +185,9 @@ export default defineConfig({
     passWithNoTests: false,
     retry: 0,
     // Never increase the framework defaults to accommodate a slow test.
-    testTimeout: Math.min(timeout, 5000),
-    hookTimeout: Math.min(timeout, 10000),
-    teardownTimeout: Math.min(timeout, 10000),
+    testTimeout: 5000,
+    hookTimeout: 10000,
+    teardownTimeout: 10000,
     fakeTimers: { now: Date.UTC(2026, 0, 1) },
     environment: 'jsdom',
     globals: true,
