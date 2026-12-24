@@ -22,3 +22,5 @@ overrides:
   sharp: 0.35.5
   zod@4.4.3: 4.6.6
   systeminformation: 5.33.16
+  # postcss-html's htmlparser2 9 still requests the vulnerable domutils 3.
+  domutils: 4.1.2
