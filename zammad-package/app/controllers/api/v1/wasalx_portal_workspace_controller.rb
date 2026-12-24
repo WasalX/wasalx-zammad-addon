@@ -9,6 +9,10 @@ require_relative '../../../../lib/wasalx/portal_team_administration'
 require_relative '../../../../lib/wasalx/portal_mailbox_administration'
 require_relative '../../../../lib/wasalx/portal_email_sender'
 require_relative '../../../../lib/wasalx/portal_mail_delivery'
+require_relative '../../../../lib/wasalx/portal_setup_receipts'
+require_relative '../../../../lib/wasalx/portal_tags'
+require_relative '../../../../lib/wasalx/portal_fields'
+require_relative '../../../../lib/wasalx/portal_saved_replies'
 
 class Api::V1::WasalxPortalWorkspaceController < ApplicationController
   include Wasalx::PortalGroups
@@ -67,6 +71,10 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       when /^GROUP_/ then group_operation
       when /^TEAM_/ then Wasalx::PortalTeamAdministration.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       when /^MAILBOX_/ then Wasalx::PortalMailboxAdministration.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when 'SETUP_RECEIPT' then Wasalx::PortalSetupReceipts.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^TAG_/, 'CONVERSATION_TAGS_SAVE' then Wasalx::PortalTags.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^FIELD_/, /^CONVERSATION_FIELDS_/ then Wasalx::PortalFields.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^SAVED_REPLY_/ then Wasalx::PortalSavedReplies.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       end
     end
     response.headers['Cache-Control'] = 'private, no-store'
@@ -107,6 +115,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       Authorization.where(provider: 'openid_connect', uid: row.subject).pluck(:user_id) == [actor.id]
     privileged = Wasalx::PortalTeamAdministration::WRITES.include?(@envelope['operation']) ||
       Wasalx::PortalMailboxAdministration::WRITES.include?(@envelope['operation']) ||
+      Wasalx::PortalSetupReceipts.privileged?(@envelope['operation'], @envelope['input']) ||
       (%w[TEAM_RECEIPT MAILBOX_RECEIPT].include?(@envelope['operation']) && @envelope['input']['cancel_if_missing'] == true)
     check = { user_id: row.portal_user_id, native_user_id: actor.id.to_s, revision: row.revision }
     check[:privileged] = true if privileged
@@ -633,7 +642,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       lock_operation!(operation)
       row = WasalxTicketOperation.find_by(operation_id: operation)
       if row
-        raise Conflict unless %w[REPLY UPDATE CANCELLED].include?(row.kind) && row.portal_user_id == @envelope['actor']['user_id'] &&
+        raise Conflict unless %w[REPLY UPDATE CONVERSATION_TAGS_SAVE CONVERSATION_FIELDS_SAVE CANCELLED].include?(row.kind) && row.portal_user_id == @envelope['actor']['user_id'] &&
           row.native_user_id == @actor.id && row.ticket_id == ticket.id
         next row.result
       end
