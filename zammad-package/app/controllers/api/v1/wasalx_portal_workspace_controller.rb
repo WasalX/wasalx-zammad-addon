@@ -7,6 +7,7 @@ require 'cgi'
 require_relative '../../../../lib/wasalx/portal_groups'
 require_relative '../../../../lib/wasalx/portal_team_administration'
 require_relative '../../../../lib/wasalx/portal_mailbox_administration'
+require_relative '../../../../lib/wasalx/portal_start_conversation'
 require_relative '../../../../lib/wasalx/portal_email_sender'
 require_relative '../../../../lib/wasalx/portal_mail_delivery'
 
@@ -66,6 +67,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       when 'RECEIPT' then receipt
       when /^GROUP_/ then group_operation
       when /^TEAM_/ then Wasalx::PortalTeamAdministration.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /\A(?:CONVERSATION_START|TICKET_TEMPLATE_)/ then Wasalx::PortalStartConversation.new(actor: @actor, envelope: @envelope).call
       when /^MAILBOX_/ then Wasalx::PortalMailboxAdministration.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       end
     end
