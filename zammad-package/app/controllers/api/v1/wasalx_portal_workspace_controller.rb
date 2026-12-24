@@ -5,6 +5,7 @@ require_relative '../../../../lib/wasalx/reply_preview'
 require_relative '../../../../lib/wasalx/portal_workspace_uploads'
 require 'cgi'
 require_relative '../../../../lib/wasalx/portal_groups'
+require_relative '../../../../lib/wasalx/portal_conversations'
 require_relative '../../../../lib/wasalx/portal_team_administration'
 require_relative '../../../../lib/wasalx/portal_mailbox_administration'
 require_relative '../../../../lib/wasalx/portal_email_sender'
@@ -52,6 +53,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       when 'PREVIEW' then preview
       when 'CHECK' then keys!([]); { allowed: true }
       when 'LIST' then list
+      when 'CONVERSATION_LIST' then conversations.list(group_workspace)
       when 'SHOW' then show
       when 'ARTICLES' then articles
       when 'ARTICLE_CONTENT' then article_content
@@ -528,6 +530,10 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       next_cursor: rows.length > page_limit ? rows[page_limit - 1].id.to_s : nil }
   end
 
+  def conversations
+    @conversations ||= Wasalx::PortalConversations.new(actor: @actor, input: @input)
+  end
+
   def ticket_summary(ticket)
     { id: ticket.id.to_s, number: ticket.number, title: ticket.title, updated_at: ticket.updated_at.utc.iso8601(6),
       state: ticket.state.name, closed: ticket.state.state_type.name == 'closed',
@@ -550,7 +556,8 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       owner_team_id: group_id.to_s, owners: owners.map { |user| { id: user.id.to_s, name: user.fullname } },
       teams: writable ? ticket_groups.map { |group| { id: group.id.to_s, name: group.name } } : [],
       states: ticket_states, upload_constraints: ticket_upload_constraints,
-      recipient_delivery: channel(ticket) == 'email' ? Wasalx::PortalMailDelivery.recipient(ticket.customer) : nil)
+      recipient_delivery: channel(ticket) == 'email' ? Wasalx::PortalMailDelivery.recipient(ticket.customer) : nil,
+      **conversations.detail(ticket))
   end
 
   def articles
@@ -562,6 +569,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     # Bound UTF-8 bytes as well as characters so Arabic pages fit the bridge limit.
     count = [page_limit, 20].min
     visible = rows.first(count).select { |article| Ticket::ArticlePolicy.new(@actor, article).show? }
+    deliveries = conversations.delivery_states(ticket, visible)
     sources = if visible.any? && ticket.wasalx_connection_id.present? && ticket.wasalx_group_id.present?
                 group_workspace.ticket_sources(ticket_id: ticket.id.to_s, article_ids: visible.map { |article| article.id.to_s }, optional: true) { |current| visible = current }
               else
@@ -573,9 +581,10 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
         { id: article.id.to_s, **(sources ? { has_source: sources.any? { |source| source['article_id'] == article.id.to_s } } : {}), body: preview, body_complete: preview.length == body.length,
           total_characters: body.length, body_sha256: Digest::SHA256.hexdigest(body), internal: article.internal,
           author: article.from.presence || article.created_by&.fullname, sender: article.sender.name,
-          delivery: Wasalx::PortalMailDelivery.article(article),
+          delivery: Wasalx::PortalMailDelivery.article(article), delivery_state: deliveries[article.id.to_s],
           created_at: article.created_at.utc.iso8601(6), attachments: article.attachments.map do |attachment|
-            { id: attachment.id.to_s, filename: attachment.filename, size: attachment_size(attachment) }
+            { id: attachment.id.to_s, filename: attachment.filename, size: attachment_size(attachment),
+              mime_type: attachment_mime_type(attachment) }
           end }
       end,
       next_cursor: rows.length > count ? rows[count - 1].id.to_s : nil }
@@ -602,6 +611,12 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     @actor = resolve_actor!
     raise Exceptions::Forbidden unless TicketPolicy.new(@actor, ticket.reload).agent_read_access? && Ticket::ArticlePolicy.new(@actor, article.reload).show?
     Attachment.new(content, file.filename)
+  end
+
+  def attachment_mime_type(file)
+    values = file.preferences.to_h.transform_keys(&:to_s)
+    value = %w[Content-Type Mime-Type content_type mime_type].filter_map { |key| values[key].presence }.first.to_s
+    value.split(';', 2).first.to_s.strip.downcase[/\A[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\z/]
   end
 
   def attachment_size(file)
