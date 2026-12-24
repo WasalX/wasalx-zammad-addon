@@ -1481,6 +1481,7 @@ for (const file of [
   'zammad-mailbox-initializer-contract.rb',
   'zammad-client-conflict-code-contract.rb',
   'zammad-portal-setup-contract.rb',
+  'zammad-portal-reports-contract.rb',
 ]) {
   test(`executable portal contract: ${file}`, () => {
     const result = spawnSync('ruby', [path.join(workspace, 'tests', file)], {
@@ -1507,6 +1508,11 @@ test('portal package includes complete administration, group and upload runtime 
     'app/models/wasalx_availability.rb',
     'app/models/ticket/respects_wasalx_availability.rb',
     'db/addon/wasalx/202612240301_add_wasalx_availabilities.rb',
+    'lib/wasalx/portal_reports.rb',
+    'lib/wasalx/portal_rating.rb',
+    'app/models/wasalx_rating_setting.rb',
+    'app/models/wasalx_rating_request.rb',
+    'db/addon/wasalx/202612240401_add_wasalx_customer_ratings.rb',
     'lib/wasalx/portal_mailbox_administration.rb',
     'lib/wasalx/mailbox_verification.rb',
     'lib/wasalx/mailbox_address_draft.rb',
