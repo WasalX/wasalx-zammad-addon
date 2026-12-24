@@ -286,6 +286,13 @@ module Service
   end
 end
 
+class WasalxAvailability
+  class << self
+    attr_accessor :away
+    def away_ids(ids) = ids & (away || [])
+  end
+end
+
 load File.join(ROOT, 'zammad-package/lib/wasalx/client.rb')
 load File.join(ROOT, 'zammad-package/lib/wasalx/routing_configuration.rb')
 
@@ -521,6 +528,7 @@ class ZammadRuntimeContractTest < Minitest::Test
     CommunicateWasalxJob.reset_jobs!
     WasalxTicketStateJob.reset_jobs!
     WasalxTicketRoutingJob.reset_jobs!
+    WasalxAvailability.away = []
     Transaction.calls = []
     Transaction.after_execute = nil
     Transaction.depth = 0
@@ -892,6 +900,20 @@ class ZammadRuntimeContractTest < Minitest::Test
     assert_equal 'FAILED_TERMINAL', article.preferences['wasalx_email_routing_state']
     assert_equal [{ wasalx_client_route_status: 'PENDING' }, { wasalx_client_route_status: 'FAILED_TERMINAL' }], ticket.updates
     assert_equal 1, Ticket::Article.created_notes.length
+  end
+
+  def test_email_routing_leaves_an_away_owner_unassigned_in_the_routed_team
+    article, ticket = register(FakeArticle.new.tap { |value| value.sender_id = 2; value.type_id = 12 })
+    ticket.owner_id = 1
+    invoke_routing_enqueue(article)
+    WasalxAvailability.away = [8]
+    Wasalx::Client.response = routing_responses({
+      'routed' => true, 'status' => 'MATCHED', 'routing_version_id' => 'routing-v1',
+      'client_id' => 'acme', 'matched_by' => 'EMAIL', 'zammad_group_id' => '7', 'owner_id' => '8'
+    })
+    perform_routing(WasalxTicketRoutingJob.enqueued_jobs.fetch(0).fetch(0))
+    assert_equal [7, 1, 'MATCHED'], [ticket.group_id, ticket.owner_id, ticket.wasalx_client_route_status]
+    assert_equal 'APPLIED', Wasalx::Client.calls.last.fetch(:payload).fetch(:application_status)
   end
 
   def test_email_routing_preserves_a_manual_assignment_change

@@ -7,6 +7,9 @@ require 'cgi'
 require_relative '../../../../lib/wasalx/portal_groups'
 require_relative '../../../../lib/wasalx/portal_team_administration'
 require_relative '../../../../lib/wasalx/portal_mailbox_administration'
+require_relative '../../../../lib/wasalx/portal_hours'
+require_relative '../../../../lib/wasalx/portal_targets'
+require_relative '../../../../lib/wasalx/portal_availability'
 require_relative '../../../../lib/wasalx/portal_email_sender'
 require_relative '../../../../lib/wasalx/portal_mail_delivery'
 
@@ -67,6 +70,9 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       when /^GROUP_/ then group_operation
       when /^TEAM_/ then Wasalx::PortalTeamAdministration.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       when /^MAILBOX_/ then Wasalx::PortalMailboxAdministration.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^HOURS_/ then Wasalx::PortalHours.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^TARGET_/ then Wasalx::PortalTargets.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^AVAILABILITY_/ then Wasalx::PortalAvailability.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       end
     end
     response.headers['Cache-Control'] = 'private, no-store'
@@ -85,7 +91,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     render json: error.result, status: error.status
   rescue Wasalx::PortalDelegation::Invalid, ArgumentError
     render json: { code: 'INVALID_WORKSPACE_REQUEST' }, status: :bad_request
-  rescue Conflict, Wasalx::GroupWorkspace::Conflict, Wasalx::PortalTeamAdministration::Conflict, Wasalx::PortalMailboxAdministration::Conflict
+  rescue Conflict, Wasalx::GroupWorkspace::Conflict, Wasalx::PortalTeamAdministration::Conflict, Wasalx::PortalMailboxAdministration::Conflict, Wasalx::PortalSetupOperation::Conflict
     render json: { code: 'WORKSPACE_CONFLICT' }, status: :conflict
   rescue Wasalx::Client::RequestFailed, Wasalx::PortalMailboxAdministration::StorageError
     render json: { code: 'WORKSPACE_UNAVAILABLE' }, status: :service_unavailable
@@ -107,6 +113,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       Authorization.where(provider: 'openid_connect', uid: row.subject).pluck(:user_id) == [actor.id]
     privileged = Wasalx::PortalTeamAdministration::WRITES.include?(@envelope['operation']) ||
       Wasalx::PortalMailboxAdministration::WRITES.include?(@envelope['operation']) ||
+      (Wasalx::PortalHours::HOURS_WRITES + Wasalx::PortalTargets::TARGET_WRITES).include?(@envelope['operation']) ||
       (%w[TEAM_RECEIPT MAILBOX_RECEIPT].include?(@envelope['operation']) && @envelope['input']['cancel_if_missing'] == true)
     check = { user_id: row.portal_user_id, native_user_id: actor.id.to_s, revision: row.revision }
     check[:privileged] = true if privileged
@@ -193,7 +200,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       end
     end
     { can_create: groups.any?, groups: groups.map { |group| { id: group.id.to_s, name: group.name } },
-      owners: selected ? ticket_owners(selected.id).map { |user| { id: user.id.to_s, name: user.fullname } } : [],
+      owners: selected ? Wasalx::PortalAvailability.owners(ticket_owners(selected.id)) : [],
       states: ticket_states, customers: customers,
       upload_constraints: ticket_upload_constraints,
       channels: { note: groups.any?, email: Wasalx::PortalEmailSender.available?(selected) } }
@@ -547,7 +554,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     end
     owners = writable ? ticket_owners(group_id) : []
     ticket_summary(ticket).merge(can_update: writable, can_reply: writable && reply_allowed?(ticket),
-      owner_team_id: group_id.to_s, owners: owners.map { |user| { id: user.id.to_s, name: user.fullname } },
+      owner_team_id: group_id.to_s, owners: Wasalx::PortalAvailability.owners(owners),
       teams: writable ? ticket_groups.map { |group| { id: group.id.to_s, name: group.name } } : [],
       states: ticket_states, upload_constraints: ticket_upload_constraints,
       recipient_delivery: channel(ticket) == 'email' ? Wasalx::PortalMailDelivery.recipient(ticket.customer) : nil)

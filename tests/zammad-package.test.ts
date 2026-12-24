@@ -1474,6 +1474,7 @@ test('portal email admission requires the exact active native mailbox', () => {
 
 for (const file of [
   'portal-groups-contract.rb',
+  'portal-hours-contract.rb',
   'portal-upload-expiry-test.rb',
   'zammad-mailbox-storage-contract.rb',
   'zammad-mailbox-initializer-contract.rb',
@@ -1497,6 +1498,13 @@ test('portal package includes complete administration, group and upload runtime 
   for (const location of [
     'app/models/wasalx_admin_operation.rb',
     'lib/wasalx/portal_team_administration.rb',
+    'lib/wasalx/portal_setup_operation.rb',
+    'lib/wasalx/portal_hours.rb',
+    'lib/wasalx/portal_targets.rb',
+    'lib/wasalx/portal_availability.rb',
+    'app/models/wasalx_availability.rb',
+    'app/models/ticket/respects_wasalx_availability.rb',
+    'db/addon/wasalx/202612240301_add_wasalx_availabilities.rb',
     'lib/wasalx/portal_mailbox_administration.rb',
     'lib/wasalx/mailbox_verification.rb',
     'lib/wasalx/mailbox_address_draft.rb',

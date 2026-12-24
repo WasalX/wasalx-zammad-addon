@@ -167,6 +167,7 @@ class WasalxTicketRoutingJob < ApplicationJob
     end
     group_id = routed ? positive_id(result.fetch('zammad_group_id'), 'Zammad group') : nil
     owner_id = result['owner_id'].nil? ? nil : positive_id(result['owner_id'], 'Zammad owner')
+    owner_id = nil if owner_id && WasalxAvailability.away_ids([owner_id]).any?
     attributes = {
       wasalx_client_routing_version_id: result['routing_version_id'].to_s.presence,
       wasalx_client_id: result['client_id'].to_s.presence,

@@ -31,6 +31,8 @@ Rails.application.config.to_prepare do
   Ticket::Article.prepend(message_id_concern) if !(Ticket::Article < message_id_concern)
   ticket_concern = Ticket::EnqueueWasalxTicketStateJob
   Ticket.include(ticket_concern) if !(Ticket < ticket_concern)
+  availability_concern = Ticket::RespectsWasalxAvailability
+  Ticket.include(availability_concern) if !(Ticket < availability_concern)
   {
     ActionDispatch::Session::ActiveRecordStore => Wasalx::SessionRefresh::Store,
     Auth::User => Wasalx::ServiceIdentity::PasswordAuthentication,
