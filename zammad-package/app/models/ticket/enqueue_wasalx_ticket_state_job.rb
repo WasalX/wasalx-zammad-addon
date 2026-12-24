@@ -38,6 +38,7 @@ module Ticket::EnqueueWasalxTicketStateJob
       'transitioned_at' => transition_time,
       'idempotency_key' => idempotency_key
     }
+    rating_request_id = wasalx_rating_transition(state_type, idempotency_key, customer_command_id)
     # A reply may save another instance of this Ticket in the same transaction.
     # Public transaction callbacks preserve this actual transition independently
     # of Active Record's final model-instance selection and discard it on rollback.
@@ -47,11 +48,24 @@ module Ticket::EnqueueWasalxTicketStateJob
     transaction.after_commit do
       next unless self.class.exists?(id: payload['ticket_id'], state_id: payload['state_id'])
 
-      WasalxTicketStateJob.perform_later(payload.merge(
+      minutes = Wasalx::PortalRating.delay_minutes(rating_request_id)
+      job = minutes.positive? ? WasalxTicketStateJob.set(wait: minutes.minutes) : WasalxTicketStateJob
+      job.perform_later(payload.merge(
         'pending_article_ids' => wasalx_pending_close_articles(state, state_type)
-      ).merge(customer_command_id ? { 'customer_close_receipt' => wasalx_customer_close_receipt(customer_command_id, payload) } : {}))
+      ).merge(customer_command_id ? { 'customer_close_receipt' => wasalx_customer_close_receipt(customer_command_id, payload) } : {})
+       .merge(rating_request_id ? { 'rating_request_id' => rating_request_id } : {}))
     end
     true
+  end
+
+  # A close confirmed by the customer has its own fenced exchange and is never asked.
+  def wasalx_rating_transition(state_type, close_key, customer_command_id)
+    closed = state_type.name.to_s == 'closed'
+    previous = Ticket::State.lookup(id: state_id_before_last_save)
+    already = closed && previous && Ticket::StateType.lookup(id: previous.state_type_id)&.name.to_s == 'closed'
+    return if already || (closed && customer_command_id)
+
+    Wasalx::PortalRating.state_changed(self, closed: closed, close_key: close_key)
   end
 
   def wasalx_customer_close_receipt(command_id, payload)

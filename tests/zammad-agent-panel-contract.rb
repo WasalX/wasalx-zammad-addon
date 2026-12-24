@@ -2011,6 +2011,27 @@ class ZammadAgentPanelContractTest < Minitest::Test
     assert_equal({ slas: [], calendars: [first, second] }, controller.rendered)
   end
 
+  def test_rating_answer_requires_the_service_identity_and_reports_only_capture
+    controller = Api::V1::WasalxController.new
+    controller.params = { ticket_id: '42', article_id: '77', connection_id: '20000000-0000-4000-8000-000000000001',
+                          chat_id: 'chat-1', message_id: 'message-1', text: '5', received_at: '2026-12-24T09:00:00.000Z' }
+    controller.define_singleton_method(:ensure_group_service!) { raise Exceptions::Forbidden }
+    calls = []
+    answer = Wasalx::PortalRating.method(:answer)
+    Wasalx::PortalRating.define_singleton_method(:answer) { |**values| calls << values; true }
+    assert_raises(Exceptions::Forbidden) { controller.rating_answer }
+    assert_empty calls
+    controller.define_singleton_method(:ensure_group_service!) { true }
+    controller.rating_answer
+    assert_equal({ captured: true }, controller.rendered)
+    assert_equal %w[42 77 chat-1 5], calls.fetch(0).values_at(:ticket_id, :article_id, :chat_id, :text)
+    controller.params[:connection_id] = 'other'
+    assert_raises(ActionController::BadRequest) { controller.rating_answer }
+    assert_equal 1, calls.length
+  ensure
+    Wasalx::PortalRating.define_singleton_method(:answer, answer) if answer
+  end
+
   def test_controller_requires_agent_read_access_before_rendering_panel
     assert_equal [:authentication_check], Api::V1::WasalxController.prepended_before_actions
     controller = Api::V1::WasalxController.new

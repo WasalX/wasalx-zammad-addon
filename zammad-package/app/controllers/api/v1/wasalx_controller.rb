@@ -64,7 +64,7 @@ class Api::V1::WasalxController < ApplicationController
       head :no_content
     when 'READ_TICKET'
       ticket = Ticket.find_by(id: id)
-      render json: ticket&.attributes_with_association_names
+      render json: ticket&.attributes_with_association_names&.merge('wasalx_ratings' => Wasalx::PortalRating.export(id))
     when 'READ_ARTICLES'
       render json: Ticket::Article.where(ticket_id: id).order(:id).map(&:attributes_with_association_names)
     when 'CREATE_USER_TASK'
@@ -229,6 +229,21 @@ class Api::V1::WasalxController < ApplicationController
       current_user: current_user
     )
     render json: request.get? ? service.reconcile : service.execute
+  end
+
+  # The worker offers a lone 1 to 5 that follows a delivered rating question. A
+  # captured answer never becomes a ticket article, so it cannot reopen the case.
+  def rating_answer
+    ensure_group_service!
+    captured = Wasalx::PortalRating.answer(
+      ticket_id: positive_identifier!(params[:ticket_id], 'ticket'),
+      article_id: positive_identifier!(params[:article_id], 'article'),
+      connection_id: uuid!(params[:connection_id], 'connection'), chat_id: params[:chat_id].to_s,
+      message_id: params[:message_id], text: params[:text], received_at: params[:received_at].to_s
+    )
+    render json: { captured: captured }
+  rescue ArgumentError
+    raise ActionController::BadRequest, 'Invalid rating answer'
   end
 
   def quoted_command_context

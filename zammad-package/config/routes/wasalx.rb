@@ -19,6 +19,7 @@ Zammad::Application.routes.draw do
   post '/api/v1/wasalx/tickets/:ticket_id/customer-close-context', to: 'api/v1/wasalx#customer_close_context'
   get '/api/v1/wasalx/tickets/:ticket_id/customer-closes/:command_id', to: 'api/v1/wasalx#customer_close'
   post '/api/v1/wasalx/tickets/:ticket_id/customer-closes/:command_id', to: 'api/v1/wasalx#customer_close'
+  post '/api/v1/wasalx/tickets/:ticket_id/rating-answers', to: 'api/v1/wasalx#rating_answer'
   get '/api/v1/wasalx/tickets/:ticket_id/quoted-commands/:execution_id', to: 'api/v1/wasalx#quoted_command'
   post '/api/v1/wasalx/tickets/:ticket_id/quoted-commands/:execution_id', to: 'api/v1/wasalx#quoted_command'
   post '/api/v1/wasalx/tickets/:ticket_id/quoted-command-context', to: 'api/v1/wasalx#quoted_command_context'

@@ -9,6 +9,8 @@ require_relative '../../../../lib/wasalx/portal_team_administration'
 require_relative '../../../../lib/wasalx/portal_mailbox_administration'
 require_relative '../../../../lib/wasalx/portal_email_sender'
 require_relative '../../../../lib/wasalx/portal_mail_delivery'
+require_relative '../../../../lib/wasalx/portal_reports'
+require_relative '../../../../lib/wasalx/portal_rating'
 
 class Api::V1::WasalxPortalWorkspaceController < ApplicationController
   include Wasalx::PortalGroups
@@ -67,6 +69,8 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       when /^GROUP_/ then group_operation
       when /^TEAM_/ then Wasalx::PortalTeamAdministration.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       when /^MAILBOX_/ then Wasalx::PortalMailboxAdministration.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when 'WAITING_SUMMARY', 'REPORT_SUMMARY' then Wasalx::PortalReports.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^RATING_/ then Wasalx::PortalRating.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       end
     end
     response.headers['Cache-Control'] = 'private, no-store'
@@ -85,7 +89,8 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     render json: error.result, status: error.status
   rescue Wasalx::PortalDelegation::Invalid, ArgumentError
     render json: { code: 'INVALID_WORKSPACE_REQUEST' }, status: :bad_request
-  rescue Conflict, Wasalx::GroupWorkspace::Conflict, Wasalx::PortalTeamAdministration::Conflict, Wasalx::PortalMailboxAdministration::Conflict
+  rescue Conflict, Wasalx::GroupWorkspace::Conflict, Wasalx::PortalTeamAdministration::Conflict, Wasalx::PortalMailboxAdministration::Conflict,
+         Wasalx::PortalRating::Conflict
     render json: { code: 'WORKSPACE_CONFLICT' }, status: :conflict
   rescue Wasalx::Client::RequestFailed, Wasalx::PortalMailboxAdministration::StorageError
     render json: { code: 'WORKSPACE_UNAVAILABLE' }, status: :service_unavailable
@@ -107,6 +112,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       Authorization.where(provider: 'openid_connect', uid: row.subject).pluck(:user_id) == [actor.id]
     privileged = Wasalx::PortalTeamAdministration::WRITES.include?(@envelope['operation']) ||
       Wasalx::PortalMailboxAdministration::WRITES.include?(@envelope['operation']) ||
+      Wasalx::PortalRating::RATING_WRITES.include?(@envelope['operation']) ||
       (%w[TEAM_RECEIPT MAILBOX_RECEIPT].include?(@envelope['operation']) && @envelope['input']['cancel_if_missing'] == true)
     check = { user_id: row.portal_user_id, native_user_id: actor.id.to_s, revision: row.revision }
     check[:privileged] = true if privileged
