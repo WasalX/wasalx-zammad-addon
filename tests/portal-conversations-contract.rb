@@ -38,19 +38,33 @@ class PortalConversationsContract < Minitest::Test
 
   class Workspace
     attr_reader :requests
-    def initialize(items: [], covered: [], error: nil)
-      @items, @covered, @error, @requests = items, covered, error, []
+    def initialize(items: [], covered: [], error: nil, orders: true)
+      @items, @covered, @error, @orders, @requests = items, covered, error, orders, []
     end
 
-    # The same keyset as the control API: older instants, then smaller identifiers.
+    # The same keysets as the control API: older instants, then smaller identifiers; for the longest wait the other way round.
     def conversations(request)
       @requests << request
       raise @error if @error
+      raise Wasalx::Client::PermanentRequestFailed.new('synthetic', http_status: 400) if request.key?(:order) && !@orders
       before = request[:before]
-      items = @items.select do |item|
+      return answer(request, longest_waits(before)) if request[:order] == 'LONGEST_WAIT'
+      items = @items.sort_by { |item| item.values_at('last_at', 'id') }.reverse.select do |item|
         next true unless before
         item['last_at'] < before[:at] || item['last_at'] == before[:at] && (before[:id].nil? || item['id'] < before[:id])
       end
+      answer(request, items)
+    end
+
+    private
+
+    def longest_waits(after)
+      @items.sort_by { |item| item.values_at('waiting_since', 'id') }.select do |item|
+        after.nil? || item['waiting_since'] > after[:at] || item['waiting_since'] == after[:at] && (after[:id].nil? || item['id'] > after[:id])
+      end
+    end
+
+    def answer(request, items)
       matching = request[:limit].positive? ? @items.length : 0
       { 'items' => items.first(request[:limit]), 'counts' => { 'waiting' => matching, 'mine' => 0, 'all' => matching },
         'covered' => @covered, 'connections' => [{ 'id' => CONNECTION, 'name' => 'Main line' }] }
@@ -79,10 +93,21 @@ class PortalConversationsContract < Minitest::Test
     def email_ids(_ids) = @emails
 
     def ticket_page
+      return longest_ticket_waits if longest_wait?
       rows = @tickets.map { |id, (_ticket, at)| [id, at] }.sort_by { |id, at| [at, id] }.reverse
       if cursor
         rows = rows.select do |id, at|
           cursor[:source] == 'ticket' ? ([at, id] <=> [cursor[:at], cursor[:id].to_i]).negative? : at < cursor[:at]
+        end
+      end
+      rows.first(limit + 1)
+    end
+
+    def longest_ticket_waits
+      rows = @waits.map { |id, wait| [id, wait[:since]] }.sort_by { |id, since| [since, id] }
+      if cursor
+        rows = rows.select do |id, since|
+          cursor[:source] == 'ticket' ? ([since, id] <=> [cursor[:at], cursor[:id].to_i]).positive? : since > cursor[:at]
         end
       end
       rows.first(limit + 1)
@@ -131,6 +156,74 @@ class PortalConversationsContract < Minitest::Test
     end
   end
 
+  # Last messages run against the waits, so the old order would fail every page size.
+  def waiting_fixture(**options)
+    since = { 1 => at(3), 2 => at(1), 3 => at(3), 4 => at(6) }
+    { workspace: Workspace.new(items: [group(GROUPS[0], at(50), waiting_since: at(3)), group(GROUPS[1], at(51), waiting_since: at(2)),
+        group('13000000-0000-4000-8000-000000000001', at(52), waiting_since: at(3))], **options),
+      tickets: since.keys.to_h { |id| [id, [ticket(id), at(20 + id)]] }, waits: since.transform_values { |value| { since: value, count: 1 } } }
+  end
+
+  def pages(size, **fixture)
+    seen = []
+    cursor = nil
+    loop do
+      page = list({ 'view' => 'waiting', 'limit' => size, 'cursor' => cursor }.compact, **fixture).list
+      seen.concat(page[:items])
+      cursor = page[:next_cursor]
+      return seen unless cursor
+    end
+  end
+
+  def test_the_waiting_view_starts_with_the_longest_wait_over_cases_and_groups
+    expected = ['2', GROUPS[1], '1', '3', '13000000-0000-4000-8000-000000000001', GROUPS[0], '4']
+    (1..8).each do |size|
+      fixture = waiting_fixture
+      seen = pages(size, **fixture)
+      assert_equal expected, seen.map { |item| item[:id] }, "page size #{size}"
+      assert_equal seen.map { |item| item[:waiting_since] }.sort, seen.map { |item| item[:waiting_since] }
+      assert(fixture[:workspace].requests.all? { |request| request[:order] == 'LONGEST_WAIT' })
+    end
+  end
+
+  def test_only_a_waiting_list_that_reads_group_chats_asks_for_the_wait_order
+    [{ 'view' => 'all' }, { 'view' => 'mine' }, { 'view' => 'waiting', 'closed' => true }, { 'view' => 'waiting', 'kind' => 'private' },
+     { 'view' => 'waiting', 'tag' => 'VIP' }].each do |input|
+      workspace = Workspace.new
+      list(input, workspace: workspace).list
+      refute workspace.requests.last.key?(:order), input.inspect
+    end
+  end
+
+  def test_an_older_control_api_keeps_one_complete_list_by_last_message
+    fixture = waiting_fixture(orders: false)
+    expected = ['13000000-0000-4000-8000-000000000001', GROUPS[1], GROUPS[0], '4', '3', '2', '1']
+    (1..8).each { |size| assert_equal expected, pages(size, **fixture).map { |item| item[:id] }, "page size #{size}" }
+    refused = fixture[:workspace].requests.count { |request| request.key?(:order) }
+    assert_equal 8, refused, 'only a first page asks again'
+
+    cursor = list({ 'view' => 'waiting', 'limit' => 1 }, **waiting_fixture).list[:next_cursor]
+    assert_raises(Wasalx::Client::PermanentRequestFailed) { list({ 'view' => 'waiting', 'cursor' => cursor }, **fixture).list }
+  end
+
+  def test_a_waiting_cursor_never_changes_its_order
+    old = Base64.urlsafe_encode64(JSON.generate([at(50), 'group', GROUPS[0]]), padding: false)
+    page = list({ 'view' => 'waiting', 'cursor' => old }, **waiting_fixture).list
+    assert_equal %w[4 3 2 1], page[:items].map { |item| item[:id] }
+    cursor = list({ 'view' => 'waiting', 'limit' => 1 }, **waiting_fixture).list[:next_cursor]
+    workspace = Workspace.new
+    %w[all mine].each { |view| assert_raises(ArgumentError) { list({ 'view' => view, 'cursor' => cursor }, workspace: workspace).list } }
+    assert_empty workspace.requests
+  end
+
+  def test_other_refusals_are_not_asked_again
+    [401, 403, 409].each do |status|
+      workspace = Workspace.new(error: Wasalx::Client::PermanentRequestFailed.new('synthetic', http_status: status))
+      assert_raises(Wasalx::Client::PermanentRequestFailed) { list({ 'view' => 'waiting' }, workspace: workspace).list }
+      assert_equal 1, workspace.requests.length
+    end
+  end
+
   def test_case_and_group_rows_have_one_exact_shape
     last = { 1 => { at: Time.utc(2026, 12, 1, 10, 0, 5), preview: 'Hello', sender: 'customer', failed: false } }
     waits = { 1 => { since: at(4), count: 3 } }
@@ -168,7 +261,8 @@ class PortalConversationsContract < Minitest::Test
   def test_group_filters_follow_the_request_and_groups_leave_tag_closed_and_other_kind_lists
     workspace = Workspace.new(items: [group(GROUPS[0], at(1))])
     list({ 'view' => 'waiting', 'unassigned' => true, 'team_id' => '7', 'connection_id' => CONNECTION, 'query' => ' Branch ' }, workspace: workspace).list
-    assert_equal({ limit: 51, view: 'WAITING', unassigned: true, team_id: '7', connection_id: CONNECTION, query: 'Branch', owned: [] }, workspace.requests.last)
+    assert_equal({ limit: 51, view: 'WAITING', unassigned: true, team_id: '7', connection_id: CONNECTION, query: 'Branch', owned: [],
+      order: 'LONGEST_WAIT' }, workspace.requests.last)
     [{ 'tag' => 'VIP' }, { 'kind' => 'private' }, { 'kind' => 'email' }].each do |input|
       page = list(input, workspace: workspace).list
       assert_equal 0, workspace.requests.last[:limit]
@@ -195,7 +289,9 @@ class PortalConversationsContract < Minitest::Test
      { 'limit' => '5' }, { 'team_id' => 7 }, { 'team_id' => '07' }, { 'connection_id' => 'x' }, { 'query' => 'x' * 161 }, { 'query' => "a\nb" }, { 'tag' => ['VIP'] },
      { 'cursor' => '!' }, { 'cursor' => 5 }, { 'cursor' => cursor.call([at(1), 'user', '1']) }, { 'cursor' => cursor.call([at(1), 'ticket', "1' OR 1=1"]) },
      { 'cursor' => cursor.call([at(1), 'group', '1']) }, { 'cursor' => cursor.call(['2026-99-01T10:00:00.000000Z', 'ticket', '1']) }, { 'cursor' => cursor.call({}) },
-     { 'cursor' => cursor.call(5) }].each do |input|
+     { 'cursor' => cursor.call(5) },
+     { 'view' => 'waiting', 'cursor' => cursor.call(['waiting']) }, { 'view' => 'waiting', 'cursor' => cursor.call(['waiting', at(1), 'user', '1']) },
+     { 'cursor' => cursor.call(['waiting', at(1), 'ticket', '1']) }].each do |input|
       assert_raises(ArgumentError, input.inspect) { list(input, workspace: workspace).list }
     end
     assert_empty workspace.requests
