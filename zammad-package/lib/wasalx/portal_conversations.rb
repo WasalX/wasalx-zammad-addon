@@ -204,9 +204,15 @@ module Wasalx
     end
 
     def search(scope)
-      pattern = "%#{ActiveRecord::Base.sanitize_sql_like(query)}%"
-      customers = User.where("concat_ws(' ', users.firstname, users.lastname) ILIKE :q OR users.email ILIKE :q OR users.mobile ILIKE :q OR users.phone ILIKE :q", q: pattern)
-      scope.where('tickets.title ILIKE :q OR tickets.number ILIKE :q OR tickets.customer_id IN (:customers)', q: pattern, customers: customers.select(:id))
+      scope.where('tickets.title ILIKE :q OR tickets.number ILIKE :q OR tickets.customer_id IN (:customers)', q: pattern, customers: matching_customers.select(:id))
+    end
+
+    def pattern
+      "%#{ActiveRecord::Base.sanitize_sql_like(query)}%"
+    end
+
+    def matching_customers
+      User.where("concat_ws(' ', users.firstname, users.lastname) ILIKE :q OR users.email ILIKE :q OR users.mobile ILIKE :q OR users.phone ILIKE :q", q: pattern)
     end
 
     def view(scope, name)
