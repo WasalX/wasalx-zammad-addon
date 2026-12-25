@@ -296,6 +296,8 @@ class PortalReportsContract < Minitest::Test
       REPORTS::CLOSED_DAYS => [{ 'day' => '2026-12-01', 'closed' => 1 }],
       REPORTS::CLOSED_AGENTS => [{ 'user_id' => 7, 'closed' => 1 }],
       REPORTS::CLOSE_TIME => [{ 'close' => nil }],
+      REPORTS::FIRST_REPLY_TARGETS => [{ 'replies' => 2, 'within' => 1 }],
+      REPORTS::TOP_TAGS => [{ 'name' => 'Prices', 'conversations' => 2 }, { 'name' => 'Billing', 'conversations' => 1 }],
       REPORTS::AGENT_REPLIES => [{ 'user_id' => 7, 'replies' => 4 }, { 'user_id' => 99, 'replies' => 9 }],
       REPORTS::RATINGS => [{ 'total' => 1, 'user_id' => nil, 'average' => '4.5', 'answers' => 2 },
                            { 'total' => 0, 'user_id' => 7, 'average' => '5.0', 'answers' => 1 },
@@ -303,12 +305,34 @@ class PortalReportsContract < Minitest::Test
     }
     result = report
     assert_equal({ conversations: 3, answered: 2, closed: 1, first_reply_median_seconds: 450,
-                   close_median_seconds: nil, rating_average: 4.5, rating_count: 2 }, result.fetch(:totals))
+                   first_replies_with_target: 2, first_replies_within_target: 1, close_median_seconds: nil, rating_average: 4.5, rating_count: 2 }, result.fetch(:totals))
     assert_equal [{ date: '2026-12-01', received: 0, answered: 0, closed: 1 },
                   { date: '2026-12-02', received: 3, answered: 2, closed: 0 }], result.fetch(:by_day)
     assert_equal [{ id: '1', name: 'Support', conversations: 3, first_reply_median_seconds: 450, closed: 0 },
                   { id: '2', name: 'Billing', conversations: 0, first_reply_median_seconds: nil, closed: 1 }], result.fetch(:by_team)
     assert_equal [{ id: '7', name: 'Amal Rahman', replies: 4, closed: 1, rating_average: 5.0 }], result.fetch(:by_agent)
+    assert_equal [{ name: 'Prices', conversations: 2 }, { name: 'Billing', conversations: 1 }], result.fetch(:top_tags)
+  end
+
+  def test_within_target_counts_only_first_replies_that_had_a_native_target
+    assert_equal [0, 0], report.fetch(:totals).values_at(:first_replies_with_target, :first_replies_within_target)
+    sql = REPORTS::FIRST_REPLY_TARGETS
+    assert_includes sql, 'first_response_diff_in_min IS NOT NULL'
+    assert_includes sql, 'first_response_diff_in_min >= 0'
+    assert_match(/first_response_at\s+BETWEEN/, sql)
+    ActiveRecord::Base.queries.clear
+    ActiveRecord::Base.results = { REPORTS::ANSWERED_TODAY => [{ 'answered' => 0 }] }
+    call(REPORTS, 'WAITING_SUMMARY')
+    refute(ActiveRecord::Base.queries.grep(Array).any? { |query| [sql, REPORTS::TOP_TAGS].include?(query.first) },
+           'the polled summary runs no report aggregate')
+  end
+
+  def test_tags_are_ticket_tags_of_conversations_received_in_the_period
+    sql = REPORTS::TOP_TAGS
+    assert_includes sql, REPORTS::MESSAGES
+    assert_includes sql, "object.name = 'Ticket'"
+    assert_includes sql, "sender.name = 'Customer'"
+    assert_match(/LIMIT 5\s*\z/, sql)
   end
 
   def test_access_is_checked_again_and_a_slow_report_is_unavailable

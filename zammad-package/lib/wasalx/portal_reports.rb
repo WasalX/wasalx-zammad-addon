@@ -11,6 +11,7 @@ module Wasalx
     ROLES = %w[tenant_owner tenant_admin supervisor].freeze
     MAXIMUM_DAYS = 92
     MAXIMUM_AGENTS = 200
+    MAXIMUM_TAGS = 5
 
     # A native update keeps the first unanswered customer message in last_contact_customer_at.
     WAITING = <<~SQL.squeeze(' ').freeze
@@ -107,6 +108,24 @@ module Wasalx
       SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM tickets.close_at - tickets.created_at)) AS close
       FROM tickets #{STATES}
       WHERE tickets.group_id IN (:group_ids) AND state_type.name NOT IN ('merged', 'removed') AND tickets.close_at #{PERIOD}
+    SQL
+    # Zammad compares the first answer with the reply target in working minutes and keeps the
+    # difference; it stays empty where no target applied. Like close_at it knows only the first
+    # case, so later cases of a WhatsApp chat are not counted at all instead of being guessed.
+    FIRST_REPLY_TARGETS = <<~SQL.freeze
+      SELECT COUNT(*) AS replies, COUNT(*) FILTER (WHERE tickets.first_response_diff_in_min >= 0) AS within
+      FROM tickets #{STATES}
+      WHERE tickets.group_id IN (:group_ids) AND state_type.name NOT IN ('merged', 'removed')
+        AND tickets.first_response_diff_in_min IS NOT NULL AND tickets.first_response_at #{PERIOD}
+    SQL
+    # The tags that the conversations with a customer message in the period carry now.
+    TOP_TAGS = <<~SQL.freeze
+      SELECT item.name, COUNT(*) AS conversations
+      FROM (SELECT DISTINCT article.ticket_id #{MESSAGES} AND sender.name = 'Customer' AND article.created_at #{PERIOD}) received
+      JOIN tags ON tags.o_id = received.ticket_id
+      JOIN tag_objects object ON object.id = tags.tag_object_id AND object.name = 'Ticket'
+      JOIN tag_items item ON item.id = tags.tag_item_id
+      GROUP BY item.id, item.name ORDER BY COUNT(*) DESC, item.name LIMIT #{MAXIMUM_TAGS}
     SQL
     # Imported phone replies and bot output carry an origin and have no agent.
     AGENT_REPLIES = <<~SQL.freeze
@@ -239,9 +258,11 @@ module Wasalx
       ratings = rows(RATINGS, **period)
       rating = ratings.find { |row| row['total'].to_i == 1 } || {}
       total = conversations.fetch(nil, {})
+      targets = rows(FIRST_REPLY_TARGETS, **period).first || {}
       { timezone: zone,
         totals: { conversations: total['conversations'].to_i, answered: total['answered'].to_i, closed: closed.values.sum,
                   first_reply_median_seconds: seconds(total['first_reply']),
+                  first_replies_with_target: targets['replies'].to_i, first_replies_within_target: targets['within'].to_i,
                   close_median_seconds: seconds(rows(CLOSE_TIME, **period).first['close']),
                   rating_average: average(rating['average']), rating_count: rating['answers'].to_i },
         by_day: days(from, to, period),
@@ -253,7 +274,8 @@ module Wasalx
             first_reply_median_seconds: seconds(row['first_reply']), closed: closed.fetch(group.id, 0) }
         end,
         by_agent: agents(ratings, rows(AGENT_REPLIES, **machines, **period), rows(CLOSED_AGENTS, **machines, **period),
-                         machines[:machine_ids]) }
+                         machines[:machine_ids]),
+        top_tags: rows(TOP_TAGS, **period).map { |row| { name: row['name'], conversations: row['conversations'].to_i } } }
     end
 
     def days(from, to, period)
