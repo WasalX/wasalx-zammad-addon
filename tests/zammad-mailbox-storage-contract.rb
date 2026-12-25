@@ -88,7 +88,9 @@ class EmailAddress
 end
 
 class Channel
-  attr_accessor :preferences, :options, :active, :group, :updated_by_id
+  attr_accessor :id, :group_id, :preferences, :options, :active, :group, :updated_by_id
+
+  def lock!; self; end
 
   def self.where(*); EmptyStorageRelation.new; end
 
@@ -224,6 +226,47 @@ class MailboxStorageContractTest < Minitest::Test
     envelope = @envelope.merge('operation' => 'MAILBOX_PAUSE',
       'input' => { 'operation_id' => @operation, 'mailbox_id' => '1', 'expected_version' => 'a' * 64 })
     assert_raises(Wasalx::PortalMailboxAdministration::Conflict) { invoke(envelope) }
+    assert_empty StorageFixture.receipts
+  end
+
+  # Runs a save up to the database write, which this fixture always refuses.
+  def save_mailbox(credentials: {}, inbound: {}, outbound: {})
+    StorageFixture.error = ActiveRecord::StatementInvalid.new('stop at the write')
+    mailbox = Channel.new
+    mailbox.id = mailbox.group_id = 1
+    mailbox.options = {
+      inbound: { adapter: 'imap', options: { host: 'Mail.fixture.test', port: 993, user: 'owned', password: 'SavedInbound',
+                                             folder: 'INBOX', ssl: 'on', ssl_verify: true } },
+      outbound: { adapter: 'smtp', options: { host: 'mail.fixture.test', port: 587, user: 'owned', password: 'SavedOutbound',
+                                              ssl: false, ssl_verify: true, wasalx_require_starttls: true } }
+    }
+    StorageFixture.mailbox = mailbox
+    config = @envelope['input']['config'].deep_dup
+    config['inbound'].merge!(inbound)
+    config['outbound'].merge!(outbound)
+    input = { 'operation_id' => @operation, 'mailbox_id' => '1', 'config' => config, 'credentials' => credentials,
+              'expected_version' => Wasalx::PortalMailboxAdministration.version(mailbox) }
+    error = assert_raises(StandardError) { invoke(@envelope.merge('operation' => 'MAILBOX_SAVE', 'input' => input)) }
+    [error.class, mailbox.options.dig(:inbound, :options, :password), mailbox.options.dig(:outbound, :options, :password)]
+  end
+
+  def test_saved_passwords_stay_with_the_same_account_on_the_same_server
+    reached_write = Wasalx::PortalMailboxAdministration::StorageError
+    ENV['WASALX_MAIL_ALLOWED_HOSTS'] = 'mail.fixture.test,other.fixture.test'
+    assert_equal [reached_write, 'SavedInbound', 'SavedOutbound'], save_mailbox
+    assert_equal [reached_write, 'SavedInbound', 'SavedOutbound'],
+                 save_mailbox(inbound: { 'port' => 143, 'security' => 'STARTTLS', 'folder' => 'Support' })
+
+    %w[inbound outbound].each do |direction|
+      other = direction == 'inbound' ? 'outbound' : 'inbound'
+      [{ 'host' => 'other.fixture.test' }, { 'user' => 'someone-else' }, { 'user' => 'OWNED' }].each do |change|
+        assert_equal [ArgumentError, 'SavedInbound', 'SavedOutbound'], save_mailbox(direction.to_sym => change)
+        assert_equal ArgumentError, save_mailbox(direction.to_sym => change, credentials: { other => 'New' }).first
+        saved = { 'inbound' => 'SavedInbound', 'outbound' => 'SavedOutbound' }.merge(direction => 'New')
+        assert_equal [reached_write, saved['inbound'], saved['outbound']],
+                     save_mailbox(direction.to_sym => change, credentials: { direction => 'New' })
+      end
+    end
     assert_empty StorageFixture.receipts
   end
 
