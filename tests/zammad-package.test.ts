@@ -1477,6 +1477,7 @@ for (const file of [
   'portal-conversations-contract.rb',
   'portal-hours-contract.rb',
   'portal-target-alerts-contract.rb',
+  'invited-teams-contract.rb',
   'portal-upload-expiry-test.rb',
   'portal-start-conversation-contract.rb',
   'zammad-mailbox-storage-contract.rb',
@@ -1505,6 +1506,7 @@ test('portal package includes complete administration, group and upload runtime 
   for (const location of [
     'app/models/wasalx_admin_operation.rb',
     'lib/wasalx/portal_team_administration.rb',
+    'lib/wasalx/invited_teams.rb',
     'lib/wasalx/portal_setup_operation.rb',
     'lib/wasalx/portal_hours.rb',
     'lib/wasalx/portal_targets.rb',
