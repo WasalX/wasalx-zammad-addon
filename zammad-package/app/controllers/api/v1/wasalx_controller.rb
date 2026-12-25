@@ -66,9 +66,9 @@ class Api::V1::WasalxController < ApplicationController
     when 'READ_TICKET'
       ticket = Ticket.find_by(id: id)
       render json: ticket && ticket.attributes_with_association_names.merge(
-        'wasalx_tags' => ticket.tag_list, 'wasalx_fields' => Wasalx::PortalFields.export(ticket.id)
+        'wasalx_tags' => ticket.tag_list, 'wasalx_fields' => Wasalx::PortalFields.export(ticket.id),
+        'wasalx_ratings' => Wasalx::PortalRating.export(ticket.id)
       )
-      render json: ticket&.attributes_with_association_names&.merge('wasalx_ratings' => Wasalx::PortalRating.export(id))
     when 'READ_ARTICLES'
       render json: Ticket::Article.where(ticket_id: id).order(:id).map(&:attributes_with_association_names)
     when 'CREATE_USER_TASK'
@@ -248,6 +248,13 @@ class Api::V1::WasalxController < ApplicationController
     render json: { captured: captured }
   rescue ArgumentError
     raise ActionController::BadRequest, 'Invalid rating answer'
+  end
+
+  # The worker asks before a bot handoff names a person. Only the current switch is returned.
+  def owner_availability
+    ensure_group_service!
+    user_id = positive_identifier!(params[:user_id], 'owner')
+    render json: { available: WasalxAvailability.away_ids([user_id]).empty? }
   end
 
   def quoted_command_context

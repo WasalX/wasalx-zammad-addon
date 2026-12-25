@@ -163,7 +163,8 @@ class PortalHoursContract < Minitest::Test
   def operation = format('10000000-0000-4000-8000-%012d', @sequence += 1)
 
   def call(kind, input = {}, actor: @actor, authorizer: -> { actor })
-    type = { 'HOURS' => Wasalx::PortalHours, 'TARGET' => Wasalx::PortalTargets, 'AVAILABILITY' => Wasalx::PortalAvailability }.fetch(kind.split('_')[0])
+    type = { 'HOURS' => Wasalx::PortalHours, 'TARGET' => Wasalx::PortalTargets, 'AVAILABILITY' => Wasalx::PortalAvailability,
+             'SETUP' => Wasalx::PortalSetupReceipts }.fetch(kind.split('_')[0])
     envelope = { 'operation' => kind, 'input' => input, 'actor' => { 'user_id' => OWNER } }
     JSON.parse(JSON.generate(type.new(actor: actor, envelope: envelope, authorizer: authorizer).call))
   end
@@ -194,6 +195,22 @@ class PortalHoursContract < Minitest::Test
     assert_equal [false, true, 0], item.values_at('default', 'editable', 'used_by')
     assert_raises(Conflict) { call('HOURS_CREATE', input.merge('name' => 'Changed')) }
     assert_equal %w[Asia/Riyadh UTC], call('HOURS_LIST')['timezones']
+  end
+
+  def test_setup_receipt_reports_and_fences_hours_and_target_writes
+    receipts = Wasalx::PortalSetupReceipts
+    (Wasalx::PortalHours::HOURS_WRITES + Wasalx::PortalTargets::TARGET_WRITES).each { |kind| assert receipts.privileged?(kind, {}), kind }
+    refute receipts.privileged?('AVAILABILITY_SAVE', {})
+    input = hours_input
+    first = call('HOURS_CREATE', input)
+    assert_equal first, call('SETUP_RECEIPT', { 'operation_id' => input['operation_id'], 'kind' => 'HOURS_CREATE' })
+    late = target_input
+    cancel = { 'operation_id' => late['operation_id'], 'kind' => 'TARGET_CREATE', 'cancel_if_missing' => true }
+    assert_equal({ 'state' => 'CANCELLED' }, call('SETUP_RECEIPT', cancel))
+    assert_raises(Conflict) { call('TARGET_CREATE', late) }
+    assert_empty Sla.rows
+    @permissions.replace(%w[admin.calendar])
+    assert_raises(Exceptions::Forbidden) { call('SETUP_RECEIPT', cancel) }
   end
 
   def test_hours_reject_bad_zones_ranges_days_holidays_and_unknown_fields

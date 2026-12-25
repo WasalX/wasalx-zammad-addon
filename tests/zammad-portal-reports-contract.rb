@@ -351,6 +351,22 @@ class PortalRatingContract < Minitest::Test
                   message_id: message, text: text, received_at: at.utc.strftime('%Y-%m-%dT%H:%M:%S.000Z'))
   end
 
+  def test_rating_writes_are_registered_for_reauthentication_and_shared_receipts
+    receipts = Wasalx::PortalSetupReceipts
+    lookup = { 'operation_id' => OPERATION, 'kind' => 'RATING_SAVE' }
+    assert receipts.privileged?('RATING_SAVE', {})
+    assert receipts.privileged?('SETUP_RECEIPT', lookup.merge('cancel_if_missing' => true))
+    refute receipts.privileged?('SETUP_RECEIPT', lookup)
+    assert_equal({ state: 'UNKNOWN' }, call(receipts, 'SETUP_RECEIPT', lookup))
+    WasalxMembership.rows.each { |row| row.portal_role = 'tenant_admin' }
+    assert_raises(Exceptions::Forbidden) { call(receipts, 'SETUP_RECEIPT', lookup) }
+    WasalxMembership.rows.each { |row| row.portal_role = 'tenant_owner' }
+    assert_equal({ state: 'CANCELLED' }, call(receipts, 'SETUP_RECEIPT', lookup.merge('cancel_if_missing' => true)))
+    WasalxAdminOperation.rows.first.result = { 'state' => 'CANCELLED' }
+    assert_raises(RATING::Conflict) { save }
+    assert_empty WasalxRatingSetting.rows
+  end
+
   def test_settings_are_off_by_default_owner_only_versioned_and_replay_safe
     shown = call(RATING, 'RATING_SHOW')
     assert_equal [false, '0', true, 0, []], shown.values_at(:enabled, :version, :can_manage, :delay_minutes, :team_ids)

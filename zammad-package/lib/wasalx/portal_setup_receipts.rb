@@ -43,8 +43,11 @@ module Wasalx
       fresh = @authorizer.call
       raise Exceptions::Forbidden unless fresh && fresh.id == @actor.id
       @actor = fresh.reload
-      permission = PortalSetupReceipts::KINDS.fetch(kind).fetch(:permission)
-      @actor.permissions!(permission) if permission
+      rule = PortalSetupReceipts::KINDS.fetch(kind)
+      @actor.permissions!(rule[:permission]) if rule[:permission]
+      return unless rule[:portal_role]
+      member = WasalxMembership.find_by(portal_user_id: @envelope['actor']['user_id'])
+      raise Exceptions::Forbidden unless member&.portal_role == rule[:portal_role]
     end
 
     def setup_receipt!(operation, kind)
@@ -137,8 +140,10 @@ module Wasalx
     KINDS = {}
 
     # An area registers its writes once: PortalSetupReceipts.register(WRITES, permission: 'admin.example')
-    def self.register(kinds, permission:, privileged: true)
-      kinds.each { |kind| KINDS[kind] = { permission: permission, privileged: privileged }.freeze }
+    # An area without a native permission names the portal role that owns it instead.
+    def self.register(kinds, permission: nil, portal_role: nil, privileged: true)
+      raise ArgumentError unless permission || portal_role
+      kinds.each { |kind| KINDS[kind] = { permission: permission, portal_role: portal_role, privileged: privileged }.freeze }
     end
 
     # Whether the platform must confirm recent strong authentication before this request.

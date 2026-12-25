@@ -2,7 +2,8 @@
 # Copyright (c) 2026 WasalX
 
 # Automation leaves a conversation with the team instead of giving it to someone who is away.
-# A person can still choose any owner, and a bot flow's explicit handoff to one person is kept.
+# A person can still choose any owner. The worker checks a bot handoff itself, before it names a person,
+# because it must read the assignment back exactly; its later updates are therefore kept as sent.
 module Ticket::RespectsWasalxAvailability
   extend ActiveSupport::Concern
 

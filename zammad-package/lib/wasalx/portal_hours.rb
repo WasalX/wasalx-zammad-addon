@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 WasalX
 require_relative 'portal_setup_operation'
+require_relative 'portal_setup_receipts'
 require 'date'
 
 module Wasalx
@@ -9,6 +10,7 @@ module Wasalx
     include PortalSetupOperation
     HOURS_WRITES = %w[HOURS_CREATE HOURS_SAVE HOURS_DELETE].freeze
     PERMISSION = 'admin.calendar'.freeze
+    PortalSetupReceipts.register(HOURS_WRITES, permission: PERMISSION)
     # Reply targets and working hours reference each other, so their writes take one lock.
     LOCK = 'portal-hours-and-targets'.freeze
     DAYS = %w[mon tue wed thu fri sat sun].freeze

@@ -3,6 +3,7 @@ require 'digest'
 # Copyright (c) 2026 WasalX
 require 'json'
 require 'time'
+require_relative 'portal_setup_receipts'
 
 module Wasalx
   # Settings, the one question after a private WhatsApp case closes, and its answer.
@@ -10,6 +11,7 @@ module Wasalx
     class Conflict < StandardError; end
 
     RATING_WRITES = %w[RATING_SAVE].freeze
+    PortalSetupReceipts.register(RATING_WRITES, portal_role: 'tenant_owner')
     READ_ROLES = %w[tenant_owner tenant_admin supervisor].freeze
     MAXIMUM_DELAY_MINUTES = 60
     ANSWER_SECONDS = 24 * 60 * 60

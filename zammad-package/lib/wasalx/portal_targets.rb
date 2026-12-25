@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 WasalX
 require_relative 'portal_setup_operation'
+require_relative 'portal_setup_receipts'
 require_relative 'portal_hours'
 
 module Wasalx
@@ -9,6 +10,7 @@ module Wasalx
     include PortalSetupOperation
     TARGET_WRITES = %w[TARGET_CREATE TARGET_SAVE TARGET_DELETE].freeze
     PERMISSION = 'admin.sla'.freeze
+    PortalSetupReceipts.register(TARGET_WRITES, permission: PERMISSION)
     TIMES = { 'first_reply_minutes' => :first_response_time, 'update_minutes' => :update_time, 'close_minutes' => :solution_time }.freeze
     MAX_MINUTES = 525_600
 

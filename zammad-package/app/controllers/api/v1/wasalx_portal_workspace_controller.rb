@@ -107,9 +107,8 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     render json: error.result, status: error.status
   rescue Wasalx::PortalDelegation::Invalid, ArgumentError
     render json: { code: 'INVALID_WORKSPACE_REQUEST' }, status: :bad_request
-  rescue Conflict, Wasalx::GroupWorkspace::Conflict, Wasalx::PortalTeamAdministration::Conflict, Wasalx::PortalMailboxAdministration::Conflict, Wasalx::PortalSetupOperation::Conflict
   rescue Conflict, Wasalx::GroupWorkspace::Conflict, Wasalx::PortalTeamAdministration::Conflict, Wasalx::PortalMailboxAdministration::Conflict,
-         Wasalx::PortalRating::Conflict
+         Wasalx::PortalSetupOperation::Conflict, Wasalx::PortalRating::Conflict
     render json: { code: 'WORKSPACE_CONFLICT' }, status: :conflict
   rescue Wasalx::Client::RequestFailed, Wasalx::PortalMailboxAdministration::StorageError
     render json: { code: 'WORKSPACE_UNAVAILABLE' }, status: :service_unavailable
@@ -132,7 +131,6 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     privileged = Wasalx::PortalTeamAdministration::WRITES.include?(@envelope['operation']) ||
       Wasalx::PortalMailboxAdministration::WRITES.include?(@envelope['operation']) ||
       Wasalx::PortalSetupReceipts.privileged?(@envelope['operation'], @envelope['input']) ||
-      Wasalx::PortalRating::RATING_WRITES.include?(@envelope['operation']) ||
       (%w[TEAM_RECEIPT MAILBOX_RECEIPT].include?(@envelope['operation']) && @envelope['input']['cancel_if_missing'] == true)
     check = { user_id: row.portal_user_id, native_user_id: actor.id.to_s, revision: row.revision }
     check[:privileged] = true if privileged

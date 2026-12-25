@@ -2032,6 +2032,25 @@ class ZammadAgentPanelContractTest < Minitest::Test
     Wasalx::PortalRating.define_singleton_method(:answer, answer) if answer
   end
 
+  def test_owner_availability_requires_the_service_identity_and_returns_only_the_switch
+    controller = Api::V1::WasalxController.new
+    controller.params = { user_id: '17' }
+    controller.define_singleton_method(:ensure_group_service!) { raise Exceptions::Forbidden }
+    model = Class.new { define_singleton_method(:away_ids) { |ids| ids & ['17'] } }
+    Object.const_set(:WasalxAvailability, model)
+    assert_raises(Exceptions::Forbidden) { controller.owner_availability }
+    controller.define_singleton_method(:ensure_group_service!) { true }
+    controller.owner_availability
+    assert_equal({ available: false }, controller.rendered)
+    controller.params = { user_id: '18' }
+    controller.owner_availability
+    assert_equal({ available: true }, controller.rendered)
+    controller.params = { user_id: '18 OR 1' }
+    assert_raises(ActionController::BadRequest) { controller.owner_availability }
+  ensure
+    Object.send(:remove_const, :WasalxAvailability) if Object.const_defined?(:WasalxAvailability)
+  end
+
   def test_controller_requires_agent_read_access_before_rendering_panel
     assert_equal [:authentication_check], Api::V1::WasalxController.prepended_before_actions
     controller = Api::V1::WasalxController.new
