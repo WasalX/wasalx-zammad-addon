@@ -1,9 +1,8 @@
 # frozen_string_literal: true
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 WasalX
-require 'openssl'
-# Reuse the real exact-token guard and its existing noninteractive fixtures.
-load File.expand_path('zammad-service-identity-contract.rb', __dir__)
+# Reuse the signed controller stand-ins and the real exact-token guard with its fixtures.
+load File.expand_path('zammad-routing-configuration-contract.rb', __dir__)
 
 class Setting
   class << self
@@ -16,17 +15,6 @@ module ActiveSupport
   class TimeZone
     def self.[](name); %w[Asia/Riyadh America/New_York UTC].include?(name) ? name : nil; end
   end
-end
-module ActiveSupport::SecurityUtils
-  def self.secure_compare(left, right); OpenSSL.fixed_length_secure_compare(left, right); end
-end
-class ApplicationController
-  def self.prepend_before_action(_name); end
-  attr_accessor :request, :current_user, :response
-  def render(json:, status: :ok); self.response = [status, json]; end
-end
-module Api
-  module V1; end
 end
 package_root = ENV.fetch('WASALX_TEST_PACKAGE_ROOT', File.expand_path('../zammad-package', __dir__))
 load File.join(package_root, 'lib/wasalx/workspace_settings.rb')
