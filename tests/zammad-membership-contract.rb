@@ -456,6 +456,7 @@ class MembershipContractTest < Minitest::Test
     scope::Ticket::Article.const_set(:EnqueueCommunicateWasalxJob, Module.new)
     scope::Ticket::Article.const_set(:NormalizeWasalxMessageId, Module.new)
     scope::Ticket.const_set(:EnqueueWasalxTicketStateJob, Module.new)
+    scope::Ticket.const_set(:RespectsWasalxAvailability, Module.new)
     scope::User.const_set(:TwoFactorPreference, Class.new)
 
     # Keep unrelated session concerns from mutating the shared test modules.

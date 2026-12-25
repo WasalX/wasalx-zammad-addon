@@ -4,6 +4,7 @@
 # Copyright (c) 2026 WasalX
 
 require 'minitest/autorun'
+require 'minitest/mock'
 require 'digest'
 require 'monitor'
 
@@ -717,6 +718,22 @@ class ZammadAgentPanelContractTest < Minitest::Test
                                                   'expected_sha256' => preview.fetch(:body_sha256) })
       remainder = controller.send(:article_content)
       assert body == actual + remainder.fetch(:body), 'Full article must resume from the end of the preview'
+    end
+  end
+
+  def test_portal_conversation_names_the_signed_in_person_so_the_portal_can_assign_to_them
+    ticket = Ticket.record = Ticket.new(id: 42)
+    ticket.define_singleton_method(:group_id) { 4 }
+    controller = Api::V1::WasalxPortalWorkspaceController.new
+    controller.instance_variable_set(:@actor, FakeUser.new(%w[ticket.agent], 77, [4]))
+    controller.instance_variable_set(:@input, { 'ticket_id' => '42' })
+    { ticket_summary: { id: '42', owner_id: '1' }, channel: 'whatsapp', reply_allowed?: true, ticket_owners: [], ticket_groups: [], ticket_states: [],
+      ticket_upload_constraints: {}, conversations: Struct.new(:id) { def detail(_ticket) = {} }.new }.each do |name, value|
+      controller.define_singleton_method(name) { |*| value }
+    end
+
+    Wasalx::PortalAvailability.stub(:owners, []) do
+      assert_equal '77', controller.send(:show).fetch(:viewer_id)
     end
   end
 
@@ -2009,6 +2026,46 @@ class ZammadAgentPanelContractTest < Minitest::Test
     controller.service_catalog
 
     assert_equal({ slas: [], calendars: [first, second] }, controller.rendered)
+  end
+
+  def test_rating_answer_requires_the_service_identity_and_reports_only_capture
+    controller = Api::V1::WasalxController.new
+    controller.params = { ticket_id: '42', article_id: '77', connection_id: '20000000-0000-4000-8000-000000000001',
+                          chat_id: 'chat-1', message_id: 'message-1', text: '5', received_at: '2026-12-24T09:00:00.000Z' }
+    controller.define_singleton_method(:ensure_group_service!) { raise Exceptions::Forbidden }
+    calls = []
+    answer = Wasalx::PortalRating.method(:answer)
+    Wasalx::PortalRating.define_singleton_method(:answer) { |**values| calls << values; true }
+    assert_raises(Exceptions::Forbidden) { controller.rating_answer }
+    assert_empty calls
+    controller.define_singleton_method(:ensure_group_service!) { true }
+    controller.rating_answer
+    assert_equal({ captured: true }, controller.rendered)
+    assert_equal %w[42 77 chat-1 5], calls.fetch(0).values_at(:ticket_id, :article_id, :chat_id, :text)
+    controller.params[:connection_id] = 'other'
+    assert_raises(ActionController::BadRequest) { controller.rating_answer }
+    assert_equal 1, calls.length
+  ensure
+    Wasalx::PortalRating.define_singleton_method(:answer, answer) if answer
+  end
+
+  def test_owner_availability_requires_the_service_identity_and_returns_only_the_switch
+    controller = Api::V1::WasalxController.new
+    controller.params = { user_id: '17' }
+    controller.define_singleton_method(:ensure_group_service!) { raise Exceptions::Forbidden }
+    model = Class.new { define_singleton_method(:away_ids) { |ids| ids & ['17'] } }
+    Object.const_set(:WasalxAvailability, model)
+    assert_raises(Exceptions::Forbidden) { controller.owner_availability }
+    controller.define_singleton_method(:ensure_group_service!) { true }
+    controller.owner_availability
+    assert_equal({ available: false }, controller.rendered)
+    controller.params = { user_id: '18' }
+    controller.owner_availability
+    assert_equal({ available: true }, controller.rendered)
+    controller.params = { user_id: '18 OR 1' }
+    assert_raises(ActionController::BadRequest) { controller.owner_availability }
+  ensure
+    Object.send(:remove_const, :WasalxAvailability) if Object.const_defined?(:WasalxAvailability)
   end
 
   def test_controller_requires_agent_read_access_before_rendering_panel

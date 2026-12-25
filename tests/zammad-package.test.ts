@@ -1474,10 +1474,15 @@ test('portal email admission requires the exact active native mailbox', () => {
 
 for (const file of [
   'portal-groups-contract.rb',
+  'portal-conversations-contract.rb',
+  'portal-hours-contract.rb',
   'portal-upload-expiry-test.rb',
+  'portal-start-conversation-contract.rb',
   'zammad-mailbox-storage-contract.rb',
   'zammad-mailbox-initializer-contract.rb',
   'zammad-client-conflict-code-contract.rb',
+  'zammad-portal-setup-contract.rb',
+  'zammad-portal-reports-contract.rb',
 ]) {
   test(`executable portal contract: ${file}`, () => {
     const result = spawnSync('ruby', [path.join(workspace, 'tests', file)], {
@@ -1497,12 +1502,26 @@ test('portal package includes complete administration, group and upload runtime 
   for (const location of [
     'app/models/wasalx_admin_operation.rb',
     'lib/wasalx/portal_team_administration.rb',
+    'lib/wasalx/portal_setup_operation.rb',
+    'lib/wasalx/portal_hours.rb',
+    'lib/wasalx/portal_targets.rb',
+    'lib/wasalx/portal_availability.rb',
+    'app/models/wasalx_availability.rb',
+    'app/models/ticket/respects_wasalx_availability.rb',
+    'db/addon/wasalx/202612240301_add_wasalx_availabilities.rb',
+    'lib/wasalx/portal_reports.rb',
+    'lib/wasalx/portal_rating.rb',
+    'app/models/wasalx_rating_setting.rb',
+    'app/models/wasalx_rating_request.rb',
+    'db/addon/wasalx/202612240401_add_wasalx_customer_ratings.rb',
     'lib/wasalx/portal_mailbox_administration.rb',
     'lib/wasalx/mailbox_verification.rb',
     'lib/wasalx/mailbox_address_draft.rb',
     'lib/wasalx/required_smtp_tls.rb',
     'app/models/wasalx/mailbox_verification_smtp.rb',
     'lib/wasalx/portal_groups.rb',
+    'lib/wasalx/portal_conversations.rb',
+    'lib/wasalx/portal_start_conversation.rb',
     'lib/wasalx/group_workspace.rb',
     'lib/wasalx/portal_workspace_uploads.rb',
     'lib/wasalx/portal_upload_expiry.rb',
@@ -1511,6 +1530,14 @@ test('portal package includes complete administration, group and upload runtime 
     'db/addon/wasalx/202610180003_add_wasalx_admin_operations.rb',
     'db/addon/wasalx/202610180004_schedule_portal_upload_expiry.rb',
     'db/addon/wasalx/202610180006_reconcile_wasalx_mail_defaults.rb',
+    'app/models/wasalx_conversation_field.rb',
+    'app/models/wasalx_conversation_field_value.rb',
+    'app/models/wasalx_saved_reply_language.rb',
+    'lib/wasalx/portal_setup_receipts.rb',
+    'lib/wasalx/portal_tags.rb',
+    'lib/wasalx/portal_fields.rb',
+    'lib/wasalx/portal_saved_replies.rb',
+    'db/addon/wasalx/202612240201_add_wasalx_conversation_fields.rb',
   ])
     assert.ok(
       locations.has(location),

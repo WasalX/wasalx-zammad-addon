@@ -32,6 +32,12 @@ module Wasalx
       Wasalx::Client.get("/internal/v1/zammad/group-workspace/groups?#{query}", scope: 'zammad:groups', actor: group_actor)
     end
 
+    # Accessible chats by last message, with the identities and names that the case list needs.
+    def conversations(filter)
+      ensure_agent!
+      Wasalx::Client.post('/internal/v1/zammad/group-workspace/conversations', filter, scope: 'zammad:groups', actor: group_actor)
+    end
+
     def messages(group_id:, limit: nil, before: nil)
       ensure_agent!
       group_id = uuid!(group_id, 'group')

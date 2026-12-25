@@ -5,10 +5,21 @@ require_relative '../../../../lib/wasalx/reply_preview'
 require_relative '../../../../lib/wasalx/portal_workspace_uploads'
 require 'cgi'
 require_relative '../../../../lib/wasalx/portal_groups'
+require_relative '../../../../lib/wasalx/portal_conversations'
 require_relative '../../../../lib/wasalx/portal_team_administration'
 require_relative '../../../../lib/wasalx/portal_mailbox_administration'
+require_relative '../../../../lib/wasalx/portal_hours'
+require_relative '../../../../lib/wasalx/portal_targets'
+require_relative '../../../../lib/wasalx/portal_availability'
+require_relative '../../../../lib/wasalx/portal_start_conversation'
 require_relative '../../../../lib/wasalx/portal_email_sender'
 require_relative '../../../../lib/wasalx/portal_mail_delivery'
+require_relative '../../../../lib/wasalx/portal_setup_receipts'
+require_relative '../../../../lib/wasalx/portal_tags'
+require_relative '../../../../lib/wasalx/portal_fields'
+require_relative '../../../../lib/wasalx/portal_saved_replies'
+require_relative '../../../../lib/wasalx/portal_reports'
+require_relative '../../../../lib/wasalx/portal_rating'
 
 class Api::V1::WasalxPortalWorkspaceController < ApplicationController
   include Wasalx::PortalGroups
@@ -52,6 +63,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       when 'PREVIEW' then preview
       when 'CHECK' then keys!([]); { allowed: true }
       when 'LIST' then list
+      when 'CONVERSATION_LIST' then conversations.list(group_workspace)
       when 'SHOW' then show
       when 'ARTICLES' then articles
       when 'ARTICLE_CONTENT' then article_content
@@ -66,7 +78,17 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       when 'RECEIPT' then receipt
       when /^GROUP_/ then group_operation
       when /^TEAM_/ then Wasalx::PortalTeamAdministration.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /\A(?:CONVERSATION_START|TICKET_TEMPLATE_)/ then Wasalx::PortalStartConversation.new(actor: @actor, envelope: @envelope).call
       when /^MAILBOX_/ then Wasalx::PortalMailboxAdministration.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when 'SETUP_RECEIPT' then Wasalx::PortalSetupReceipts.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^TAG_/, 'CONVERSATION_TAGS_SAVE' then Wasalx::PortalTags.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^FIELD_/, /^CONVERSATION_FIELDS_/ then Wasalx::PortalFields.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^SAVED_REPLY_/ then Wasalx::PortalSavedReplies.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^HOURS_/ then Wasalx::PortalHours.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^TARGET_/ then Wasalx::PortalTargets.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^AVAILABILITY_/ then Wasalx::PortalAvailability.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when 'WAITING_SUMMARY', 'REPORT_SUMMARY' then Wasalx::PortalReports.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^RATING_/ then Wasalx::PortalRating.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       end
     end
     response.headers['Cache-Control'] = 'private, no-store'
@@ -85,7 +107,8 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     render json: error.result, status: error.status
   rescue Wasalx::PortalDelegation::Invalid, ArgumentError
     render json: { code: 'INVALID_WORKSPACE_REQUEST' }, status: :bad_request
-  rescue Conflict, Wasalx::GroupWorkspace::Conflict, Wasalx::PortalTeamAdministration::Conflict, Wasalx::PortalMailboxAdministration::Conflict
+  rescue Conflict, Wasalx::GroupWorkspace::Conflict, Wasalx::PortalTeamAdministration::Conflict, Wasalx::PortalMailboxAdministration::Conflict,
+         Wasalx::PortalSetupOperation::Conflict, Wasalx::PortalRating::Conflict
     render json: { code: 'WORKSPACE_CONFLICT' }, status: :conflict
   rescue Wasalx::Client::RequestFailed, Wasalx::PortalMailboxAdministration::StorageError
     render json: { code: 'WORKSPACE_UNAVAILABLE' }, status: :service_unavailable
@@ -107,6 +130,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       Authorization.where(provider: 'openid_connect', uid: row.subject).pluck(:user_id) == [actor.id]
     privileged = Wasalx::PortalTeamAdministration::WRITES.include?(@envelope['operation']) ||
       Wasalx::PortalMailboxAdministration::WRITES.include?(@envelope['operation']) ||
+      Wasalx::PortalSetupReceipts.privileged?(@envelope['operation'], @envelope['input']) ||
       (%w[TEAM_RECEIPT MAILBOX_RECEIPT].include?(@envelope['operation']) && @envelope['input']['cancel_if_missing'] == true)
     check = { user_id: row.portal_user_id, native_user_id: actor.id.to_s, revision: row.revision }
     check[:privileged] = true if privileged
@@ -193,7 +217,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       end
     end
     { can_create: groups.any?, groups: groups.map { |group| { id: group.id.to_s, name: group.name } },
-      owners: selected ? ticket_owners(selected.id).map { |user| { id: user.id.to_s, name: user.fullname } } : [],
+      owners: selected ? Wasalx::PortalAvailability.owners(ticket_owners(selected.id)) : [],
       states: ticket_states, customers: customers,
       upload_constraints: ticket_upload_constraints,
       channels: { note: groups.any?, email: Wasalx::PortalEmailSender.available?(selected) } }
@@ -528,6 +552,10 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       next_cursor: rows.length > page_limit ? rows[page_limit - 1].id.to_s : nil }
   end
 
+  def conversations
+    @conversations ||= Wasalx::PortalConversations.new(actor: @actor, input: @input)
+  end
+
   def ticket_summary(ticket)
     { id: ticket.id.to_s, number: ticket.number, title: ticket.title, updated_at: ticket.updated_at.utc.iso8601(6),
       state: ticket.state.name, closed: ticket.state.state_type.name == 'closed',
@@ -546,11 +574,12 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       raise Exceptions::Forbidden unless writable && target.active && TicketPolicy.new(@actor, Ticket.new(group_id: group_id)).create?
     end
     owners = writable ? ticket_owners(group_id) : []
-    ticket_summary(ticket).merge(can_update: writable, can_reply: writable && reply_allowed?(ticket),
-      owner_team_id: group_id.to_s, owners: owners.map { |user| { id: user.id.to_s, name: user.fullname } },
+    ticket_summary(ticket).merge(viewer_id: @actor.id.to_s, can_update: writable, can_reply: writable && reply_allowed?(ticket),
+      owner_team_id: group_id.to_s, owners: Wasalx::PortalAvailability.owners(owners),
       teams: writable ? ticket_groups.map { |group| { id: group.id.to_s, name: group.name } } : [],
       states: ticket_states, upload_constraints: ticket_upload_constraints,
-      recipient_delivery: channel(ticket) == 'email' ? Wasalx::PortalMailDelivery.recipient(ticket.customer) : nil)
+      recipient_delivery: channel(ticket) == 'email' ? Wasalx::PortalMailDelivery.recipient(ticket.customer) : nil,
+      **conversations.detail(ticket))
   end
 
   def articles
@@ -562,6 +591,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     # Bound UTF-8 bytes as well as characters so Arabic pages fit the bridge limit.
     count = [page_limit, 20].min
     visible = rows.first(count).select { |article| Ticket::ArticlePolicy.new(@actor, article).show? }
+    deliveries = conversations.delivery_states(ticket, visible)
     sources = if visible.any? && ticket.wasalx_connection_id.present? && ticket.wasalx_group_id.present?
                 group_workspace.ticket_sources(ticket_id: ticket.id.to_s, article_ids: visible.map { |article| article.id.to_s }, optional: true) { |current| visible = current }
               else
@@ -573,9 +603,10 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
         { id: article.id.to_s, **(sources ? { has_source: sources.any? { |source| source['article_id'] == article.id.to_s } } : {}), body: preview, body_complete: preview.length == body.length,
           total_characters: body.length, body_sha256: Digest::SHA256.hexdigest(body), internal: article.internal,
           author: article.from.presence || article.created_by&.fullname, sender: article.sender.name,
-          delivery: Wasalx::PortalMailDelivery.article(article),
+          delivery: Wasalx::PortalMailDelivery.article(article), delivery_state: deliveries[article.id.to_s],
           created_at: article.created_at.utc.iso8601(6), attachments: article.attachments.map do |attachment|
-            { id: attachment.id.to_s, filename: attachment.filename, size: attachment_size(attachment) }
+            { id: attachment.id.to_s, filename: attachment.filename, size: attachment_size(attachment),
+              mime_type: attachment_mime_type(attachment) }
           end }
       end,
       next_cursor: rows.length > count ? rows[count - 1].id.to_s : nil }
@@ -602,6 +633,12 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     @actor = resolve_actor!
     raise Exceptions::Forbidden unless TicketPolicy.new(@actor, ticket.reload).agent_read_access? && Ticket::ArticlePolicy.new(@actor, article.reload).show?
     Attachment.new(content, file.filename)
+  end
+
+  def attachment_mime_type(file)
+    values = file.preferences.to_h.transform_keys(&:to_s)
+    value = %w[Content-Type Mime-Type content_type mime_type].filter_map { |key| values[key].presence }.first.to_s
+    value.split(';', 2).first.to_s.strip.downcase[/\A[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\z/]
   end
 
   def attachment_size(file)
@@ -633,7 +670,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       lock_operation!(operation)
       row = WasalxTicketOperation.find_by(operation_id: operation)
       if row
-        raise Conflict unless %w[REPLY UPDATE CANCELLED].include?(row.kind) && row.portal_user_id == @envelope['actor']['user_id'] &&
+        raise Conflict unless %w[REPLY UPDATE CONVERSATION_TAGS_SAVE CONVERSATION_FIELDS_SAVE CANCELLED].include?(row.kind) && row.portal_user_id == @envelope['actor']['user_id'] &&
           row.native_user_id == @actor.id && row.ticket_id == ticket.id
         next row.result
       end

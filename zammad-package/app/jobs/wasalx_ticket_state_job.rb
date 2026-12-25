@@ -10,7 +10,10 @@ class WasalxTicketStateJob < ApplicationJob
     normalized = payload.to_h.transform_keys(&:to_sym)
     # This native-only barrier is excluded from the stable API fingerprint.
     # Waiting never sends a message or changes the original close timestamp.
-    Array(normalized.delete(:pending_article_ids)).each do |article_id|
+    # The rating question goes out first, while this conversation still accepts a normal reply.
+    rating = normalized.delete(:rating_request_id)
+    pending = Array(normalized.delete(:pending_article_ids)) + [rating && Wasalx::PortalRating.ask(rating)].compact
+    pending.each do |article_id|
       article = Ticket::Article.find_by(id: article_id)
       preferences = article&.preferences || {}
       delivery_id = preferences['wasalx_delivery_id'] || preferences[:wasalx_delivery_id]

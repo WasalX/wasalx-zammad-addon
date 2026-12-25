@@ -286,6 +286,13 @@ module Service
   end
 end
 
+class WasalxAvailability
+  class << self
+    attr_accessor :away
+    def away_ids(ids) = ids & (away || [])
+  end
+end
+
 load File.join(ROOT, 'zammad-package/lib/wasalx/client.rb')
 load File.join(ROOT, 'zammad-package/lib/wasalx/routing_configuration.rb')
 
@@ -395,6 +402,24 @@ class Hash
   end
 end
 
+# The rating rules have their own contract; this records what the ticket lifecycle asks of them.
+module Wasalx
+  module PortalRating
+    class << self
+      attr_accessor :transitions, :request_id, :delay, :article_id
+
+      def state_changed(_ticket, closed:, close_key:)
+        (self.transitions ||= []) << [closed, close_key]
+        request_id if closed
+      end
+
+      def delay_minutes(id) = id ? delay.to_i : 0
+      def ask(_id) = article_id
+      def reset! = self.transitions = self.request_id = self.delay = self.article_id = nil
+    end
+  end
+end
+
 class FakeLifecycleTransaction
   def initialize(deferred: false)
     @deferred = deferred
@@ -441,6 +466,9 @@ class FakeLifecycleTicket
     previous_changes.key?('state_id')
   end
 
+  def state_id_before_last_save
+    previous_changes.fetch('state_id', [state_id]).first
+  end
 
   def initialize(state_id: 4)
     @id = 42
@@ -516,11 +544,13 @@ class ZammadRuntimeContractTest < Minitest::Test
   def setup
     Setting.import_mode = false
     Locale.default = 'en-us'
+    Wasalx::PortalRating.reset!
     FakeLifecycleTicket.test_transaction = nil
     FakeLifecycleTicket.rows.clear
     CommunicateWasalxJob.reset_jobs!
     WasalxTicketStateJob.reset_jobs!
     WasalxTicketRoutingJob.reset_jobs!
+    WasalxAvailability.away = []
     Transaction.calls = []
     Transaction.after_execute = nil
     Transaction.depth = 0
@@ -894,6 +924,20 @@ class ZammadRuntimeContractTest < Minitest::Test
     assert_equal 1, Ticket::Article.created_notes.length
   end
 
+  def test_email_routing_leaves_an_away_owner_unassigned_in_the_routed_team
+    article, ticket = register(FakeArticle.new.tap { |value| value.sender_id = 2; value.type_id = 12 })
+    ticket.owner_id = 1
+    invoke_routing_enqueue(article)
+    WasalxAvailability.away = [8]
+    Wasalx::Client.response = routing_responses({
+      'routed' => true, 'status' => 'MATCHED', 'routing_version_id' => 'routing-v1',
+      'client_id' => 'acme', 'matched_by' => 'EMAIL', 'zammad_group_id' => '7', 'owner_id' => '8'
+    })
+    perform_routing(WasalxTicketRoutingJob.enqueued_jobs.fetch(0).fetch(0))
+    assert_equal [7, 1, 'MATCHED'], [ticket.group_id, ticket.owner_id, ticket.wasalx_client_route_status]
+    assert_equal 'APPLIED', Wasalx::Client.calls.last.fetch(:payload).fetch(:application_status)
+  end
+
   def test_email_routing_preserves_a_manual_assignment_change
     article, ticket = register(FakeArticle.new.tap { |value| value.sender_id = 2; value.type_id = 12 })
     invoke_routing_enqueue(article)
@@ -1228,6 +1272,36 @@ class ZammadRuntimeContractTest < Minitest::Test
     assert_equal payload.fetch('idempotency_key'), sent.fetch(:idempotency_key)
     refute sent.key?(:pending_article_ids)
     assert_equal 1, Wasalx::Client.calls.count { |call| call.fetch(:path).end_with?('/outbound') }
+  end
+
+  def test_rating_question_holds_the_close_until_its_delivery_is_admitted
+    article, = register(FakeArticle.new)
+    article.preferences['wasalx_delivery_id'] = 'earlier-reply'
+    Wasalx::PortalRating.request_id = 5
+    ticket = FakeLifecycleTicket.new.extend(TICKET_CONCERN)
+    ticket.send(:ticket_enqueue_wasalx_ticket_state_job)
+    payload = WasalxTicketStateJob.enqueued_jobs.fetch(0).fetch(0)
+    assert_equal 5, payload.fetch('rating_request_id')
+    assert_equal [[true, payload.fetch('idempotency_key')]], Wasalx::PortalRating.transitions
+    question, = register(FakeArticle.new(id: 88))
+    Wasalx::PortalRating.article_id = question.id
+    assert_raises(Wasalx::Client::TemporaryRequestFailed) { WasalxTicketStateJob.new.perform(payload) }
+    assert_empty Wasalx::Client.calls
+    question.preferences['wasalx_delivery_id'] = 'question'
+    Wasalx::Client.response = { 'state' => 'APPLIED' }
+    WasalxTicketStateJob.new.perform(payload)
+    refute Wasalx::Client.calls.last.fetch(:payload).key?(:rating_request_id)
+  end
+
+  def test_only_a_real_close_is_offered_for_rating
+    ticket = FakeLifecycleTicket.new.extend(TICKET_CONCERN)
+    ticket.previous_changes = { 'state_id' => [4, 4] }
+    ticket.send(:ticket_enqueue_wasalx_ticket_state_job)
+    assert_nil Wasalx::PortalRating.transitions
+    refute WasalxTicketStateJob.enqueued_jobs.last.fetch(0).key?('rating_request_id')
+    opened = FakeLifecycleTicket.new(state_id: 2).extend(TICKET_CONCERN)
+    opened.send(:ticket_enqueue_wasalx_ticket_state_job)
+    assert_equal [false], Wasalx::PortalRating.transitions.map(&:first)
   end
 
   def test_close_retries_only_projection_while_accepted_delivery_is_unsettled
