@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 WasalX
-import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
+import {
+  computed,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  ref,
+  watch,
+  type Ref,
+} from 'vue'
 import { i18n } from '#shared/i18n/index.ts'
 import { useWasalxServiceWindow } from './useWasalxServiceWindow.ts'
 import { openWasalxTemplateDialog } from '../../entities/ticket-article/action/wasalxTemplateDialog.ts'
@@ -66,6 +74,11 @@ export function useWasalxTicketOperations(
   const retryToken = ref<string | null>(null)
   let request: AbortController | undefined
   let retryGeneration = 0
+  // Zammad keeps recent tickets alive in the background; only the shown one polls.
+  let active = true
+  // Ticks to skip after a refresh that found no WasalX ticket or failed.
+  let quietTicks = 0
+  let failures = 0
   const countFormatter = new Intl.NumberFormat(
     document.documentElement.lang || undefined,
   )
@@ -97,6 +110,8 @@ export function useWasalxTicketOperations(
       if (request !== currentRequest) return
       if (response.status === 404) {
         panel.value = null
+        failures = 0
+        quietTicks = 3
         visibility.hide()
         return
       }
@@ -108,6 +123,7 @@ export function useWasalxTicketOperations(
         throw new Error(__('WasalX returned an invalid status.'))
 
       panel.value = value
+      failures = quietTicks = 0
       visibility.show()
     } catch (error) {
       if (
@@ -116,6 +132,8 @@ export function useWasalxTicketOperations(
       )
         return
       failure.value = __('WasalX status could not be loaded.')
+      failures = Math.min(failures + 1, 3)
+      quietTicks = 2 ** failures - 1
       // A non-404 response means this is a WasalX ticket. Keep its recovery
       // surface visible rather than turning a dependency outage into a dead end.
       visibility.show()
@@ -140,9 +158,21 @@ export function useWasalxTicketOperations(
     { immediate: true },
   )
   const refreshWhenVisible = () => {
-    if (document.visibilityState === 'visible' && !request) void load(true)
+    if (active && document.visibilityState === 'visible' && !request)
+      void load(true)
   }
-  const refreshTimer = window.setInterval(refreshWhenVisible, 15_000)
+  const refreshTimer = window.setInterval(() => {
+    if (quietTicks > 0) quietTicks -= 1
+    else refreshWhenVisible()
+  }, 15_000)
+  onDeactivated(() => {
+    active = false
+  })
+  onActivated(() => {
+    if (active) return
+    active = true
+    refreshWhenVisible()
+  })
   document.addEventListener('visibilitychange', refreshWhenVisible)
   onBeforeUnmount(() => {
     retryGeneration += 1

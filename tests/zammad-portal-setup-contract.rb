@@ -239,6 +239,17 @@ class PortalSetupContractTest < Minitest::Test
     assert_empty call('SAVED_REPLY_LIST')['items']
   end
 
+  def test_saving_never_cuts_off_a_longer_native_text
+    id = write('SAVED_REPLY_CREATE', reply).fetch('id')
+    TextModule.find(id.to_i).update!(content: "<div>#{'x' * 5000}</div>")
+    current = row('SAVED_REPLY_LIST', id)
+    assert_equal 4096, current['body'].length
+    save = reply(reply_id: id, expected_version: current['version'], name: 'Renamed', body: current['body'])
+    assert_raises(ArgumentError) { write('SAVED_REPLY_SAVE', save.merge(body: 'Shorter')) }
+    write('SAVED_REPLY_SAVE', save)
+    assert_equal ['Renamed', 5000], [TextModule.find(id.to_i).name, TextModule.find(id.to_i).content.count('x')]
+  end
+
   def test_saved_replies_are_limited_to_active_ones_for_the_members_teams
     write('SAVED_REPLY_CREATE', reply(name: 'Everyone'))
     write('SAVED_REPLY_CREATE', reply(name: 'Support', shortcut: '50%', team_ids: [@support.id.to_s]))

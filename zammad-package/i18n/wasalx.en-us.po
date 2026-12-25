@@ -9,6 +9,9 @@ msgstr ""
 msgid "Attachment"
 msgstr "Attachment"
 
+msgid "wasalx.ticket_state.terminal_failure_note"
+msgstr "WasalX could not record this ticket's status after repeated attempts. Check any WhatsApp message on this ticket that has not been delivered, then set the status again."
+
 msgid "wasalx.email_routing.terminal_failure_note"
 msgstr "WasalX could not apply this email routing decision. Review the routing setup, then retry from the WasalX action."
 

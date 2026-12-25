@@ -51,7 +51,8 @@ class Service::Ticket::WasalxCustomerClose
         @ticket.wasalx_group_id.to_s == snapshot.fetch('external_chat_id') && @ticket.group_id.to_s == snapshot.fetch('native_group_id')
       raise ArgumentError, 'Ticket activity changed' unless @ticket.updated_at.utc.iso8601(6) == snapshot.fetch('expected_native_updated_at') &&
         @ticket.state_id.to_s == snapshot.fetch('expected_native_state_id') && Ticket::Article.where(ticket_id: @ticket.id).maximum(:id).to_s == snapshot.fetch('expected_native_article_id')
-      closed = Ticket::State.find_by!(name: 'closed')
+      closed = Wasalx::TicketStates.current('closed')
+      raise ArgumentError, 'Closed state is unavailable' unless closed
       state_type = Ticket::StateType.lookup(id: closed.state_type_id)
       raise ArgumentError, 'Closed state is unavailable' unless state_type&.name.to_s.downcase == 'closed'
       raise ArgumentError, 'Ticket is already closed' if @ticket.state_id == closed.id

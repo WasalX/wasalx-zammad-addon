@@ -70,6 +70,23 @@ module Wasalx
         end
     end
 
+    # Same evidence as automation?, for a freshly loaded page of users in two queries.
+    def self.humans(users)
+      return [] if users.empty?
+
+      machines = User.joins(roles: :permissions).where(id: users.map(&:id), permissions: { name: %w[wasalx_service wasalx_privacy] })
+        .distinct.pluck(:id).map(&:to_s)
+      begin
+        machines << receipt&.fetch('automation_native_user_id').to_s
+      rescue Conflict
+        # The login, marker and role evidence below does not depend on the receipt.
+      end
+      users.reject do |user|
+        user.login.to_s.start_with?(LOGIN_PREFIX) || user.preferences.to_h.with_indifferent_access[MARKER].present? ||
+          machines.include?(user.id.to_s)
+      end
+    end
+
     def self.handover_evidence?
       # Never silently return to the bootstrap password/token repair branch after
       # a lost receipt. These independent markers are not an alternative authority.

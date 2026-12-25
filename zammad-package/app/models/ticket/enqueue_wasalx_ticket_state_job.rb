@@ -86,7 +86,12 @@ module Ticket::EnqueueWasalxTicketStateJob
     # The native save creates its reply after updating the ticket, in the same
     # transaction. At transaction commit both are visible. Capture fixed IDs,
     # not a timestamp cutoff, so retries never absorb unrelated later replies.
-    Ticket::Article.where(ticket_id: id, internal: false).find_each.filter_map do |article|
+    # Message bodies can be large and are not needed here.
+    outbound = Ticket::Article.where(
+      ticket_id: id, internal: false, type_id: Ticket::Article::Type.lookup(name: 'wasalx group message')&.id,
+      sender_id: Ticket::Article::Sender.lookup(name: 'Agent')&.id
+    ).select(:id, :ticket_id, :internal, :type_id, :sender_id, :subject, :preferences)
+    outbound.find_each.filter_map do |article|
       next unless article.wasalx_agent_outbound?
 
       preferences = article.preferences || {}

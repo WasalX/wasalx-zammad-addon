@@ -502,8 +502,8 @@ class PortalRatingContract < Minitest::Test
     Rails.define_singleton_method(:application) { Struct.new(:config).new(config) }
     load File.expand_path('../zammad-package/config/initializers/wasalx_portal_privacy.rb', __dir__)
     filtered = ->(key) { config.filter_parameters.any? { |filter| filter.is_a?(Regexp) ? filter.match?(key) : key.include?(filter.to_s) } }
-    assert(%w[chat_id message_id text input].all?(&filtered))
-    assert(%w[ticket_id article_id connection_id received_at context].none?(&filtered))
+    assert(%w[chat_id message_id text message mentions q title input].all?(&filtered))
+    assert(%w[ticket_id article_id connection_id received_at context group_id message_ids].none?(&filtered))
   ensure
     Rails.singleton_class.remove_method(:application) if Rails.respond_to?(:application)
   end

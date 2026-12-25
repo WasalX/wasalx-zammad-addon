@@ -71,9 +71,10 @@ module Wasalx
       scope = WasalxMembership.where(tenant_id: @envelope.fetch('tenant_id'), instance_id: @envelope.fetch('instance_id'), member_state: 'ACTIVE').where.not(user_id: nil).order(:portal_user_id)
       scope = scope.where('portal_user_id > ?', uuid!(@input['members_after'])) if @input['members_after']
       rows = scope.limit(101).to_a
+      users = ServiceIdentity.humans(User.where(id: rows.first(100).map(&:user_id), active: true).to_a).to_h { |user| [user.id, user] }
       members = rows.first(100).filter_map do |row|
-        user = User.find_by(id: row.user_id)
-        next unless user&.active && row.portal_role != 'auditor' && !ServiceIdentity.automation?(user)
+        user = users[row.user_id]
+        next unless user && row.portal_role != 'auditor'
         next unless MembershipProjection.native_access_matches?(user, row.portal_role, row.member_state)
         [row, user]
       end

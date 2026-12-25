@@ -535,7 +535,7 @@ test('runtime hook mirrors Zammad after-commit/job/service conventions without p
   assert.match(ticketJob, /scope: 'zammad:ticket-state'/)
   assert.match(
     ticketJob,
-    /retry_on Wasalx::Client::TemporaryRequestFailed, attempts: 8/,
+    /retry_on Wasalx::Client::TemporaryRequestFailed, attempts: 28/,
   )
   assert.match(concern, /sender\.name != 'Customer'/)
   assert.match(concern, /type\.name != 'email'/)
@@ -1479,6 +1479,7 @@ for (const file of [
   'portal-upload-expiry-test.rb',
   'portal-start-conversation-contract.rb',
   'zammad-mailbox-storage-contract.rb',
+  'zammad-mailbox-verification-contract.rb',
   'zammad-mailbox-initializer-contract.rb',
   'zammad-client-conflict-code-contract.rb',
   'zammad-portal-setup-contract.rb',

@@ -60,7 +60,7 @@ module Wasalx
     end
 
     def present(row, language)
-      { id: row.id.to_s, name: row.name, shortcut: row.keywords.to_s, body: body(row), language: language,
+      { id: row.id.to_s, name: row.name, shortcut: row.keywords.to_s, body: body(row)[0, BODY_LIMIT], language: language,
         team_ids: row.group_ids.sort.map(&:to_s), active: row.active, version: version(row, language) }
     end
 
@@ -81,7 +81,7 @@ module Wasalx
     def body(row)
       html = row.content.to_s.gsub(/\s+/, ' ').gsub(%r{<br\s*/?>|</(?:p|div|li|h[1-6]|blockquote|tr)>}i, "\n")
       text = CGI.unescapeHTML(ActionController::Base.helpers.strip_tags(html).gsub('&nbsp;', ' ')).tr("\u00a0", ' ').gsub(/ *\n */, "\n").strip
-      NATIVE.reduce(text) { |value, (native, name)| value.gsub(native, name) }[0, BODY_LIMIT]
+      NATIVE.reduce(text) { |value, (native, name)| value.gsub(native, name) }
     end
 
     def content(text)
@@ -107,7 +107,12 @@ module Wasalx
       text = body!
       row.assign_attributes(name: name, keywords: shortcut, active: flag!(@input.fetch('active', true)), updated_by_id: @actor.id)
       # Keep native formatting when the visible text did not change.
-      row.content = content(text) unless row.persisted? && body(row) == text
+      current = row.persisted? ? body(row) : nil
+      unless current && current[0, BODY_LIMIT] == text
+        # The portal only saw the start of a longer native text; saving it would drop the rest.
+        raise ArgumentError if current && current.length > BODY_LIMIT
+        row.content = content(text)
+      end
       row.save!
       row.group_ids = teams
       WasalxSavedReplyLanguage.where(text_module_id: row.id).delete_all

@@ -87,8 +87,16 @@ class Service::Ticket::WasalxPanel < Service::Base
     required.all? { |value| !value.nil? && !value.to_s.strip.empty? }
   end
 
+  # Newest first and without bodies: this runs on every sidebar refresh.
+  def article_metadata
+    @article_metadata ||= ticket.articles.reorder(created_at: :desc, id: :desc)
+                                .select(:id, :ticket_id, :preferences, :origin_by_id, :updated_at).to_a
+  end
+
   def email_routing_context
-    article = ticket.articles.reverse.find do |candidate|
+    return nil if ticket.wasalx_client_route_status.blank?
+
+    article = article_metadata.find do |candidate|
       (candidate.preferences || {})['wasalx_email_routing_payload'].is_a?(Hash)
     end
     return nil if article.nil?
@@ -227,7 +235,7 @@ class Service::Ticket::WasalxPanel < Service::Base
   end
 
   def local_trigger_sender
-    article = ticket.articles.reverse.find do |candidate|
+    article = article_metadata.find do |candidate|
       preferences = candidate.preferences || {}
       provider_origin = (preferences['wasalx_origin'] || preferences[:wasalx_origin]).to_s == 'provider'
       identity_present = (preferences['wasalx_sender_name'] || preferences[:wasalx_sender_name] ||

@@ -472,11 +472,19 @@ FakeTicket = Struct.new(
   :id, :number, :wasalx_reference, :wasalx_group_id, :wasalx_group_name,
   :wasalx_connection_id, :wasalx_provider, :wasalx_correlation_status,
   :wasalx_rule_version, :wasalx_delivery_status, :wasalx_bot_state, :wasalx_source_message_id,
-  :wasalx_latest_external_message_id, :updated_by_id, :articles, :screen, :group_id, :title,
+  :wasalx_latest_external_message_id, :updated_by_id, :articles, :screen, :group_id, :title, :wasalx_client_route_status,
   keyword_init: true
 ) do
+  # Rows are listed oldest first; the panel asks for the newest first and never for a message body.
   def articles
-    self[:articles] || []
+    rows = (self[:articles] || []).dup
+    rows.define_singleton_method(:reorder) do |order|
+      raise 'unexpected order' unless order == { created_at: :desc, id: :desc }
+
+      rows.reverse!
+    end
+    rows.define_singleton_method(:select) { |*columns| columns.include?(:body) ? raise('message bodies loaded') : self }
+    rows
   end
 
   def update!(attributes)
@@ -1833,6 +1841,7 @@ class ZammadAgentPanelContractTest < Minitest::Test
   def test_email_only_panel_projects_applied_routing_without_a_control_plane_lookup
     Ticket.record.wasalx_connection_id = nil
     Ticket.record.wasalx_group_id = nil
+    Ticket.record.wasalx_client_route_status = 'APPLIED'
     article = Struct.new(:id, :preferences, :updated_at)
     Ticket.record.articles = [article.new(19, {
                                             'wasalx_email_routing_payload' => {},
@@ -1852,6 +1861,19 @@ class ZammadAgentPanelContractTest < Minitest::Test
     assert_equal false, panel.dig(:email_routing, :retry_allowed)
     assert_empty panel[:message_contexts]
     assert_empty Wasalx::Client.get_calls
+  end
+
+  def test_group_list_names_one_opaque_composer_scope_per_agent
+    scopes = [17, 17, 18].map do |id|
+      controller = Api::V1::WasalxController.new
+      controller.current_user = FakeUser.new(%w[ticket.agent], id, %w[4])
+      controller.params = { limit: '20', selected: '49000000-0000-4000-8000-000000000009' }
+      controller.group_workspace_groups
+      controller.rendered.fetch('composer_scope')
+    end
+    assert(scopes.all? { |scope| scope.match?(/\A[a-f0-9]{64}\z/) })
+    assert_equal scopes[0], scopes[1]
+    refute_equal scopes[1], scopes[2]
   end
 
   def test_panel_exposes_every_bounded_linked_message_context

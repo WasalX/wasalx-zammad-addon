@@ -112,7 +112,8 @@ class Service::Ticket::WasalxQuotedCommand
       elsif !%w[SPECIFIC ANYONE].include?(snapshot.fetch('permission'))
         raise Exceptions::Forbidden, 'Command policy is invalid'
       end
-      closed = Ticket::State.find_by!(name: 'closed')
+      closed = Wasalx::TicketStates.current('closed')
+      raise ArgumentError, 'Closed state is unavailable' unless closed
       raise ArgumentError, 'Closed state is unavailable' unless Ticket::StateType.lookup(id: closed.state_type_id)&.name.to_s.downcase == 'closed'
       pending = @ticket.send(:wasalx_pending_close_articles, closed, Ticket::StateType.lookup(id: closed.state_type_id))
       raise ArgumentError, 'Reply admission is pending' unless pending.empty?

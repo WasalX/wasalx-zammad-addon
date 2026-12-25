@@ -2,9 +2,15 @@
 
 # Copyright (c) 2026 WasalX
 class WasalxTicketStateJob < ApplicationJob
-  retry_on Wasalx::Client::TemporaryRequestFailed, attempts: 8, wait: lambda { |executions|
+  TERMINAL_FAILURE_CODE = 'WX-TICKET-STATE-TERMINAL'
+  TERMINAL_FAILURE_MESSAGE_KEY = 'wasalx.ticket_state.terminal_failure_note'
+
+  # About six hours, so a longer outage or a delivery awaiting review does not lose the change.
+  retry_on Wasalx::Client::TemporaryRequestFailed, attempts: 28, wait: lambda { |executions|
     [executions * executions * 30.seconds, 15.minutes].min
-  }
+  } do |job|
+    job.send(:record_retry_exhaustion)
+  end
 
   def perform(payload)
     normalized = payload.to_h.transform_keys(&:to_sym)
@@ -31,5 +37,23 @@ class WasalxTicketStateJob < ApplicationJob
       raise Wasalx::Client::TemporaryRequestFailed, 'WasalX ticket closure is waiting for delivery settlement'
     end
     response
+  end
+
+  private
+
+  # Without a note nobody would learn that WasalX still shows the previous state.
+  def record_retry_exhaustion
+    input = arguments.first.to_h.transform_keys(&:to_s)
+    logger.error("event=wasalx_ticket_state_retry_exhausted job_id=#{job_id} ticket_id=#{input['ticket_id'].to_i}")
+    ticket = Ticket.find_by(id: input['ticket_id'])
+    # Email tickets have no WhatsApp conversation, and a later change has its own job.
+    return if ticket.nil? || ticket.wasalx_connection_id.to_s.empty? || ticket.state_id != input['state_id']
+
+    Ticket::Article.create!(
+      ticket_id: ticket.id, content_type: 'text/plain', internal: true,
+      body: "#{Wasalx::AddonMessage.translate(TERMINAL_FAILURE_MESSAGE_KEY)} (#{TERMINAL_FAILURE_CODE})",
+      sender: Ticket::Article::Sender.find_by(name: 'System'), type: Ticket::Article::Type.find_by(name: 'note'),
+      preferences: { wasalx_ticket_state_failure: true }, updated_by_id: 1, created_by_id: 1
+    )
   end
 end
