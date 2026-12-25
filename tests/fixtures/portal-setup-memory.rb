@@ -201,7 +201,7 @@ end
 module ActionController
   class Base
     def self.helpers
-      Module.new { def self.strip_tags(value); value.gsub(/<[^>]*>/, ''); end }
+      Module.new { def self.strip_tags(value); value.scan(/<[^>]*>|([^<]+)/).join; end }
     end
   end
 end
