@@ -104,6 +104,9 @@ class Sla < Table; end
 class Trigger < Table; end
 class Job < Table; end
 class Group < Table; end
+class WasalxTargetAlertSetting < Table
+  def initialize(**values) = super(version: 0, **values)
+end
 class WasalxAdminOperation < Table
   def self.create!(**values) = super(**values, result: JSON.parse(JSON.generate(values.fetch(:result))))
 end
@@ -124,6 +127,7 @@ ActiveRecord::Base = Class.new(Table) { singleton_class.attr_accessor :table_nam
 require_relative '../zammad-package/app/models/wasalx_availability'
 require_relative '../zammad-package/lib/wasalx/portal_hours'
 require_relative '../zammad-package/lib/wasalx/portal_targets'
+require_relative '../zammad-package/lib/wasalx/portal_target_alerts'
 require_relative '../zammad-package/lib/wasalx/portal_availability'
 class Ticket; end
 require_relative '../zammad-package/app/models/ticket/respects_wasalx_availability'
@@ -137,7 +141,7 @@ class PortalHoursContract < Minitest::Test
 
   def setup
     ENV['WASALX_SERVICE_JWT_SECRET'] = 'synthetic-hours-secret'
-    [Calendar, Sla, Trigger, Job, Group, WasalxAdminOperation, WasalxAvailability].each(&:reset!)
+    [Calendar, Sla, Trigger, Job, Group, WasalxAdminOperation, WasalxAvailability, WasalxTargetAlertSetting].each(&:reset!)
     UserInfo.current_user_id = 9
     @sequence = 0
     @permissions = %w[admin.calendar admin.sla]
@@ -165,6 +169,7 @@ class PortalHoursContract < Minitest::Test
   def call(kind, input = {}, actor: @actor, authorizer: -> { actor })
     type = { 'HOURS' => Wasalx::PortalHours, 'TARGET' => Wasalx::PortalTargets, 'AVAILABILITY' => Wasalx::PortalAvailability,
              'SETUP' => Wasalx::PortalSetupReceipts }.fetch(kind.split('_')[0])
+    type = Wasalx::PortalTargetAlerts if kind.start_with?('TARGET_ALERTS_')
     envelope = { 'operation' => kind, 'input' => input, 'actor' => { 'user_id' => OWNER } }
     JSON.parse(JSON.generate(type.new(actor: actor, envelope: envelope, authorizer: authorizer).call))
   end
@@ -283,6 +288,44 @@ class PortalHoursContract < Minitest::Test
     assert_raises(Conflict) { call('TARGET_SAVE', changed.merge('operation_id' => operation)) }
     call('TARGET_DELETE', { 'operation_id' => operation, 'target_id' => '1', 'expected_version' => listed('TARGET', 1)['version'] })
     assert_empty Sla.rows
+  end
+
+  def alerts_input(**changes)
+    { 'operation_id' => operation, 'expected_version' => '0', 'warn_minutes' => 10, 'missed_team_id' => '2' }.merge(changes.transform_keys(&:to_s))
+  end
+
+  def test_target_alerts_are_off_until_saved_and_every_save_is_versioned_and_receipted
+    off = { 'warn_minutes' => nil, 'missed_team_id' => nil, 'missed_team_name' => nil, 'version' => '0', 'can_manage' => true }
+    assert_equal off, call('TARGET_ALERTS_SHOW')
+    input = alerts_input
+    saved = call('TARGET_ALERTS_SAVE', input)
+    assert_equal({ 'state' => 'APPLIED', 'version' => '1' }, saved)
+    assert_equal saved, call('TARGET_ALERTS_SAVE', input)
+    assert_equal saved, call('SETUP_RECEIPT', { 'operation_id' => input['operation_id'], 'kind' => 'TARGET_ALERTS_SAVE' })
+    assert_equal off.merge('warn_minutes' => 10, 'missed_team_id' => '2', 'missed_team_name' => 'Sales', 'version' => '1'), call('TARGET_ALERTS_SHOW')
+    assert_raises(Conflict) { call('TARGET_ALERTS_SAVE', input.merge('warn_minutes' => 5)) }
+    assert_raises(Conflict) { call('TARGET_ALERTS_SAVE', alerts_input) }
+    # Another team keeps the moment from which misses count; turning it on again starts a new one.
+    row = WasalxTargetAlertSetting.rows.first
+    row.missed_since = Time.utc(2026, 1, 1)
+    call('TARGET_ALERTS_SAVE', alerts_input(expected_version: '1', missed_team_id: '1'))
+    assert_equal Time.utc(2026, 1, 1), row.missed_since
+    call('TARGET_ALERTS_SAVE', alerts_input(expected_version: '2', warn_minutes: nil, missed_team_id: nil))
+    assert_equal [nil, nil, nil], [row.warn_minutes, row.missed_group_id, row.missed_since]
+    call('TARGET_ALERTS_SAVE', alerts_input(expected_version: '3'))
+    assert_operator row.missed_since, :>, Time.now - 60
+  end
+
+  def test_target_alerts_refuse_bad_values_and_people_who_may_not_change_targets
+    [{ warn_minutes: 0 }, { warn_minutes: 1441 }, { warn_minutes: '10' }, { missed_team_id: '99' }, { missed_team_id: 2 }, { extra: 1 }].each do |change|
+      assert_raises(ArgumentError, change.inspect) { call('TARGET_ALERTS_SAVE', alerts_input(**change)) }
+    end
+    assert_raises(ArgumentError) { call('TARGET_ALERTS_SAVE', alerts_input.except('missed_team_id')) }
+    assert Wasalx::PortalSetupReceipts.privileged?('TARGET_ALERTS_SAVE', {})
+    @permissions.replace(%w[admin.calendar])
+    assert_equal false, call('TARGET_ALERTS_SHOW')['can_manage']
+    assert_raises(Exceptions::Forbidden) { call('TARGET_ALERTS_SAVE', alerts_input) }
+    assert_empty WasalxTargetAlertSetting.rows
   end
 
   def test_targets_reject_missing_teams_hours_and_times
