@@ -17,6 +17,7 @@ require Rails.root.join('lib/wasalx/routing_configuration')
 require Rails.root.join('lib/wasalx/workspace_settings')
 require Rails.root.join('lib/wasalx/reply_preview')
 require Rails.root.join('lib/wasalx/portal_rating')
+require Rails.root.join('lib/wasalx/target_alerts')
 require Rails.root.join('lib/wasalx/ticket_states')
 require Rails.root.join('lib/wasalx/addon_message')
 

@@ -10,6 +10,7 @@ require_relative '../../../../lib/wasalx/portal_team_administration'
 require_relative '../../../../lib/wasalx/portal_mailbox_administration'
 require_relative '../../../../lib/wasalx/portal_hours'
 require_relative '../../../../lib/wasalx/portal_targets'
+require_relative '../../../../lib/wasalx/portal_target_alerts'
 require_relative '../../../../lib/wasalx/portal_availability'
 require_relative '../../../../lib/wasalx/portal_start_conversation'
 require_relative '../../../../lib/wasalx/portal_email_sender'
@@ -90,6 +91,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       when /^FIELD_/, /^CONVERSATION_FIELDS_/ then Wasalx::PortalFields.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       when /^SAVED_REPLY_/ then Wasalx::PortalSavedReplies.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       when /^HOURS_/ then Wasalx::PortalHours.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
+      when /^TARGET_ALERTS_/ then Wasalx::PortalTargetAlerts.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       when /^TARGET_/ then Wasalx::PortalTargets.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       when /^AVAILABILITY_/ then Wasalx::PortalAvailability.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
       when 'WAITING_SUMMARY', 'REPORT_SUMMARY' then Wasalx::PortalReports.new(actor: @actor, envelope: @envelope, authorizer: -> { resolve_actor! }).call
