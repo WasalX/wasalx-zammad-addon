@@ -35,6 +35,7 @@ class MemoryRelation
   def order(*); with(rows.sort_by(&:id)); end
   alias reorder order
   def left_outer_joins(*); self; end
+  def includes(*names); rows.each { |row| row.preloaded = names }; self; end
   def limit(count); with(rows.first(count)); end
   def select(name); rows.map(&name); end
   def pluck(*names); rows.map { |row| names.one? ? row.public_send(names.first) : names.map { |name| row.public_send(name) } }; end
@@ -69,7 +70,7 @@ end
 
 class MemoryRecord
   class << self
-    %i[where lock order count pluck left_outer_joins all find].each do |name|
+    %i[where lock order count pluck left_outer_joins includes all find].each do |name|
       define_method(name) { |*args, **options, &block| relation.public_send(name, *args, **options, &block) }
     end
     def columns(*names, **defaults)
@@ -138,6 +139,13 @@ end
 
 class TextModule < MemoryRecord
   columns :name, :keywords, :content, :created_by_id, :updated_by_id, active: true, group_ids: []
+  attr_writer :preloaded
+  class << self; attr_accessor :group_queries; end
+  # Like Active Record, every read of the team IDs is one query unless the teams were preloaded.
+  def group_ids
+    self.class.group_queries = self.class.group_queries.to_i + 1 unless @preloaded&.include?(:groups)
+    @group_ids
+  end
   def destroy!; WasalxSavedReplyLanguage.where(text_module_id: id).delete_all; super; end
 end
 

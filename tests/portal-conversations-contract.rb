@@ -265,4 +265,28 @@ class PortalConversationsContract < Minitest::Test
       assert_equal({ '1' => 'UNKNOWN', '2' => 'FAILED', '3' => 'UNKNOWN', '4' => nil, '7' => 'UNKNOWN' }, list.delivery_states(native, articles))
     end
   end
+
+  def test_all_list_queries_share_one_time_budget
+    now = 0
+    statements = []
+    database = Module.new do
+      define_singleton_method(:transaction) { |&block| block.call }
+      define_singleton_method(:connection) { self }
+      define_singleton_method(:execute) { |sql| statements << sql }
+    end
+    subject = Wasalx::PortalConversations.new(actor: Person.new(id: 12), input: { 'view' => 'all' })
+    relation = Object.new
+    relation.define_singleton_method(:limit) { |_count| self }
+    # Each count takes five seconds, so the third one may not start.
+    relation.define_singleton_method(:count) { (now += 5000) && 1 }
+    subject.define_singleton_method(:monotonic_ms) { now }
+    subject.define_singleton_method(:filtered) { |closed:| relation }
+    subject.define_singleton_method(:view) { |scope, _name| scope }
+    ActiveRecord.const_set(:Base, database)
+    assert_raises(Wasalx::Client::TemporaryRequestFailed) { subject.send(:bounded) { subject.send(:ticket_counts_page) } }
+    assert_equal [8000, 8000, 3000].map { |left| "SET LOCAL statement_timeout = #{left}" }, statements
+    assert_equal 10_000, now
+  ensure
+    ActiveRecord.send(:remove_const, :Base)
+  end
 end

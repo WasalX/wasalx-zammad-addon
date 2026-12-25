@@ -252,4 +252,11 @@ class PortalSetupContractTest < Minitest::Test
     assert_raises(Forbidden) { names.call({ team_id: @billing.id.to_s }, actor: @agent) }
     assert_equal %w[Everyone Billing], names.call({ team_id: @billing.id.to_s }, actor: Actor.new(1, SETUP, [@billing.id]))
   end
+
+  def test_saved_reply_list_reads_the_teams_of_all_rows_at_once
+    5.times { |index| write('SAVED_REPLY_CREATE', reply(name: "Reply #{index}", team_ids: [@support.id.to_s])) }
+    TextModule.group_queries = 0
+    assert_equal 5, call('SAVED_REPLY_LIST')['items'].length
+    assert_equal 0, TextModule.group_queries
+  end
 end

@@ -6,11 +6,13 @@ require 'json'
 require 'time'
 require_relative 'portal_delegation'
 require_relative 'portal_mail_delivery'
+require_relative 'query_deadline'
 
 module Wasalx
   # One staff inbox over native cases and WhatsApp group chats. Cases keep the
   # native read scope; group chats arrive already authorized by the control API.
   class PortalConversations
+    include QueryDeadline
     COUNT_LIMIT = 1000
     UNREAD_LIMIT = 100
     PREVIEW_LIMIT = 160
@@ -172,13 +174,8 @@ module Wasalx
     end
 
     # The database enforces the deadline, so a very large workspace cannot hold a worker.
-    def bounded
-      Ticket.transaction do
-        Ticket.connection.execute('SET LOCAL statement_timeout = 8000')
-        yield
-      end
-    rescue ActiveRecord::QueryCanceled
-      raise Client::TemporaryRequestFailed, 'Conversation list timed out'
+    def bounded(&block)
+      within_deadline('Conversation list timed out', &block)
     end
 
     # Same read scope as LIST.
@@ -231,6 +228,7 @@ module Wasalx
                   scope.where("#{LAST_AT} < ?::timestamp", at)
                 end
       end
+      limit_next_query!
       scope.order(Arel.sql("#{LAST_AT} DESC, tickets.id DESC")).limit(limit + 1)
         .pluck(Arel.sql('tickets.id'), Arel.sql(LAST_AT_TEXT))
     end
@@ -238,7 +236,10 @@ module Wasalx
     # Open conversations that match the filters, whichever view or page is selected.
     def ticket_counts_page
       scope = filtered(closed: false)
-      %w[waiting mine all].to_h { |name| [name, view(scope, name).limit(COUNT_LIMIT).count] }
+      %w[waiting mine all].to_h do |name|
+        limit_next_query!
+        [name, view(scope, name).limit(COUNT_LIMIT).count]
+      end
     end
 
     # Internal notes and system notices are not messages of the conversation.

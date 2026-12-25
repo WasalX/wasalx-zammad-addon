@@ -261,7 +261,18 @@ class PortalReportsContract < Minitest::Test
      PERIOD.merge('group_ids' => ['3'])].each { |input| assert_raises(ArgumentError) { report(input) } }
     assert_empty binds
     assert_equal 92, report({ 'from' => '2026-01-01', 'to' => '2026-04-02' }).fetch(:by_day).length
-    assert_includes ActiveRecord::Base.queries, "SET LOCAL statement_timeout = '8s'"
+    limits = ActiveRecord::Base.queries.grep(/\ASET LOCAL statement_timeout = [0-9]+\z/)
+    assert_operator limits.length, :>, binds.length, 'every aggregate is limited'
+    assert(limits.all? { |sql| sql[/[0-9]+\z/].to_i.between?(1, 8000) })
+  end
+
+  def test_all_report_queries_share_one_time_budget
+    now = 0
+    REPORTS.define_method(:monotonic_ms) { (now += 3000) - 3000 }
+    assert_raises(Wasalx::Client::TemporaryRequestFailed) { report }
+    assert_operator binds.length, :<, 3
+  ensure
+    REPORTS.remove_method(:monotonic_ms)
   end
 
   def test_every_aggregate_keeps_team_scope_and_excludes_machines_and_the_question
@@ -478,5 +489,16 @@ class PortalRatingContract < Minitest::Test
     RATING.ask(request)
     row.state_id = 2
     refute answer(row)
+  end
+
+  def test_worker_rating_parameters_never_reach_the_request_log
+    config = Struct.new(:filter_parameters).new([])
+    Rails.define_singleton_method(:application) { Struct.new(:config).new(config) }
+    load File.expand_path('../zammad-package/config/initializers/wasalx_portal_privacy.rb', __dir__)
+    filtered = ->(key) { config.filter_parameters.any? { |filter| filter.is_a?(Regexp) ? filter.match?(key) : key.include?(filter.to_s) } }
+    assert(%w[chat_id message_id text input].all?(&filtered))
+    assert(%w[ticket_id article_id connection_id received_at context].none?(&filtered))
+  ensure
+    Rails.singleton_class.remove_method(:application) if Rails.respond_to?(:application)
   end
 end

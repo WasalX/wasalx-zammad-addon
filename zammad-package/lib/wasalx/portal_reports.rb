@@ -2,15 +2,15 @@
 require 'date'
 # Copyright (c) 2026 WasalX
 require 'time'
+require_relative 'query_deadline'
 
 module Wasalx
   # Read-only aggregates over native tickets in the teams that the actor may read.
   class PortalReports
+    include QueryDeadline
     ROLES = %w[tenant_owner tenant_admin supervisor].freeze
     MAXIMUM_DAYS = 92
     MAXIMUM_AGENTS = 200
-    # The control API stops waiting after 12 seconds.
-    STATEMENT_TIMEOUT = '8s'.freeze
 
     # A native update keeps the first unanswered customer message in last_contact_customer_at.
     WAITING = <<~SQL.squeeze(' ').freeze
@@ -130,7 +130,8 @@ module Wasalx
     end
 
     def call
-      result = bounded do
+      # The control API stops waiting after 12 seconds.
+      result = within_deadline('Report took too long') do
         case @envelope.fetch('operation')
         when 'WAITING_SUMMARY' then waiting
         when 'REPORT_SUMMARY' then report
@@ -146,16 +147,8 @@ module Wasalx
 
     private
 
-    def bounded
-      ActiveRecord::Base.transaction do
-        ActiveRecord::Base.connection.execute("SET LOCAL statement_timeout = '#{STATEMENT_TIMEOUT}'")
-        yield
-      end
-    rescue ActiveRecord::QueryCanceled
-      raise Client::TemporaryRequestFailed, 'Report took too long'
-    end
-
     def rows(sql, **binds)
+      limit_next_query!
       ActiveRecord::Base.connection.select_all(
         ActiveRecord::Base.sanitize_sql_array([sql, { group_ids: @groups.map(&:id), zone: zone }.merge(binds)])
       ).to_a

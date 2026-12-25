@@ -54,7 +54,7 @@ module Wasalx
         pattern = "%#{ActiveRecord::Base.sanitize_sql_like(query)}%"
         scope = scope.where('text_modules.name ILIKE :q OR text_modules.keywords ILIKE :q', q: pattern)
       end
-      rows, next_cursor = page(scope, 200)
+      rows, next_cursor = page(scope.includes(:groups), 200)
       languages = WasalxSavedReplyLanguage.where(text_module_id: rows.map(&:id)).pluck(:text_module_id, :language).to_h
       { items: rows.map { |row| present(row, languages[row.id]) }, next_cursor: next_cursor, can_manage: manage }
     end
