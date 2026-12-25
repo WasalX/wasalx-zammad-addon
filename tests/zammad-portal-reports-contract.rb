@@ -130,6 +130,9 @@ class Group < Record; end
 class WasalxMembership < Record; end
 class WasalxRatingSetting < Record; end
 class WasalxAdminOperation < Record; end
+class WasalxAvailability < Record
+  def self.away_ids(ids) = where(user_id: ids, available: false).pluck(:user_id)
+end
 
 class WasalxRatingRequest < Record
   def self.create!(**values)
@@ -201,6 +204,7 @@ end
 
 require_relative '../zammad-package/lib/wasalx/portal_reports'
 require_relative '../zammad-package/lib/wasalx/portal_rating'
+require_relative '../zammad-package/lib/wasalx/portal_availability'
 
 module PortalFixture
   OPERATION = '10000000-0000-4000-8000-000000000009'
@@ -356,6 +360,39 @@ class PortalReportsContract < Minitest::Test
     assert_equal [{ id: '1', kind: 'private', ticket_number: '10386', name: 'Huda Nasser',
                     waiting_since: '2026-12-24T09:00:00.000Z', team: 'Support', owner: nil }], result.fetch(:longest)
     assert_raises(ArgumentError) { call(REPORTS, 'WAITING_SUMMARY', { 'team_id' => '3' }) }
+  end
+
+  def test_people_now_are_only_for_those_who_oversee_others
+    User.create!(fullname: 'Layla Ahmed', active: true).id = 8
+    WasalxAvailability.create!(user_id: 8, available: false)
+    ActiveRecord::Base.results = {
+      REPORTS::ANSWERED_TODAY => [{ 'answered' => 0 }],
+      REPORTS::PEOPLE => [{ 'user_id' => 7, 'open' => 5, 'total' => 31 }, { 'user_id' => 8, 'open' => 0, 'total' => 31 },
+                          { 'user_id' => 99, 'open' => 0, 'total' => 31 }]
+    }
+    %w[agent auditor].each do |role|
+      @role.portal_role = role
+      refute call(REPORTS, 'WAITING_SUMMARY').key?(:people), role
+    end
+    refute(ActiveRecord::Base.queries.grep(Array).any? { |sql, _| sql == REPORTS::PEOPLE })
+    %w[supervisor tenant_admin tenant_owner].each do |role|
+      @role.portal_role = role
+      result = call(REPORTS, 'WAITING_SUMMARY')
+      assert_equal [{ id: '7', name: 'Amal Rahman', available: true, open: 5 },
+                    { id: '8', name: 'Layla Ahmed', available: false, open: 0 }], result.fetch(:people)
+      assert_equal 31, result.fetch(:people_total)
+    end
+    asked = ActiveRecord::Base.queries.grep(Array).select { |sql, _| sql == REPORTS::PEOPLE }.map(&:last)
+    assert(asked.all? { |bind| bind[:group_ids] == [1, 2] && bind[:machine_ids].include?(1) })
+  end
+
+  def test_people_now_are_bounded_active_people_who_can_own_a_conversation
+    sql = REPORTS::PEOPLE
+    assert_equal 3, sql.scan('group_id IN (:group_ids)').length
+    assert_equal 2, sql.scan(".access = 'full'").length
+    ['person.active', 'role.active', 'person.id NOT IN (:machine_ids)', "LIMIT #{REPORTS::MAXIMUM_PEOPLE}"].each do |rule|
+      assert_includes sql, rule
+    end
   end
 end
 

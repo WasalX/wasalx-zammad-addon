@@ -11,6 +11,7 @@ module Wasalx
     ROLES = %w[tenant_owner tenant_admin supervisor].freeze
     MAXIMUM_DAYS = 92
     MAXIMUM_AGENTS = 200
+    MAXIMUM_PEOPLE = 20
     MAXIMUM_TAGS = 5
 
     # A native update keeps the first unanswered customer message in last_contact_customer_at.
@@ -55,6 +56,27 @@ module Wasalx
     ANSWERED_TODAY = <<~SQL.freeze
       SELECT COUNT(DISTINCT article.ticket_id) AS answered #{MESSAGES}
         AND sender.name = 'Agent' AND article.created_at #{PERIOD}
+    SQL
+
+    # The people who can own a conversation of these teams, those with the most open ones first.
+    PEOPLE = <<~SQL.freeze
+      WITH staff AS (
+        SELECT direct.user_id FROM groups_users direct WHERE direct.group_id IN (:group_ids) AND direct.access = 'full'
+        UNION
+        SELECT holder.user_id FROM roles_groups shared
+        JOIN roles role ON role.id = shared.role_id AND role.active
+        JOIN roles_users holder ON holder.role_id = role.id
+        WHERE shared.group_id IN (:group_ids) AND shared.access = 'full'
+      ), owned AS (
+        SELECT tickets.owner_id, COUNT(*) AS open FROM tickets #{STATES}
+        WHERE tickets.group_id IN (:group_ids) AND state_type.name NOT IN ('closed', 'merged', 'removed')
+        GROUP BY tickets.owner_id
+      )
+      SELECT person.id AS user_id, COALESCE(owned.open, 0) AS open, COUNT(*) OVER () AS total
+      FROM staff JOIN users person ON person.id = staff.user_id AND person.active
+      LEFT JOIN owned ON owned.owner_id = person.id
+      WHERE person.id NOT IN (:machine_ids)
+      ORDER BY COALESCE(owned.open, 0) DESC, person.firstname, person.lastname, person.id LIMIT #{MAXIMUM_PEOPLE}
     SQL
 
     # One reply time for each conversation: its first customer message in the period
@@ -198,7 +220,17 @@ module Wasalx
       { teams: teams, longest: longest,
         totals: %i[waiting open unassigned].to_h { |key| [key, teams.sum { |team| team[key] }] }
                                            .merge(answered_today: rows(ANSWERED_TODAY, from_day: today, to_day: today)
-                                             .first['answered'].to_i) }
+                                             .first['answered'].to_i),
+        **(reader? ? people : {}) }
+    end
+
+    # Only for those who oversee others.
+    def people
+      staff = rows(PEOPLE, machine_ids: machine_ids)
+      users = User.where(id: staff.map { |row| row['user_id'].to_i }).to_a
+      known = PortalAvailability.owners(users).to_h { |person| [person[:id], person] }
+      { people: staff.filter_map { |row| known[row['user_id'].to_s]&.merge(open: row['open'].to_i) },
+        people_total: staff.first ? staff.first['total'].to_i : 0 }
     end
 
     def longest
@@ -225,9 +257,13 @@ module Wasalx
       type&.name == 'email' ? 'email' : 'other'
     end
 
-    def report
+    def reader?
       membership = WasalxMembership.find_by(portal_user_id: @envelope.fetch('actor').fetch('user_id'))
-      raise Exceptions::Forbidden unless membership && ROLES.include?(membership.portal_role)
+      membership && ROLES.include?(membership.portal_role)
+    end
+
+    def report
+      raise Exceptions::Forbidden unless reader?
       raise ArgumentError unless (@input.keys - %w[from to team_id]).empty?
 
       from = date!('from')
