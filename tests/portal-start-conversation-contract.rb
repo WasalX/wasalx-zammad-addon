@@ -344,6 +344,15 @@ class PortalStartConversationContract < Minitest::Test
     assert_equal 1, sends
   end
 
+  def test_templates_are_offered_only_to_staff_who_may_send_them
+    ticket!
+    @actor.update!(access: { 'full' => [], 'create' => [], 'read' => [2], 'change' => [2] })
+    assert_equal({ window: 'UNKNOWN', templates: [] }, call('TICKET_TEMPLATE_LIST', { 'ticket_id' => '700' }))
+    assert_empty Wasalx::Client.calls
+    @actor.update!(access: { 'full' => [], 'create' => [], 'read' => [], 'change' => [] })
+    assert_raises(Exceptions::Forbidden) { call('TICKET_TEMPLATE_LIST', { 'ticket_id' => '700' }) }
+  end
+
   def test_refused_ticket_template_removes_only_its_article
     ticket!
     Ticket::Article.create!(ticket_id: 700, body: 'Earlier')

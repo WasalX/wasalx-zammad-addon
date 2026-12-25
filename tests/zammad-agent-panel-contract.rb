@@ -4,6 +4,7 @@
 # Copyright (c) 2026 WasalX
 
 require 'minitest/autorun'
+require 'minitest/mock'
 require 'digest'
 require 'monitor'
 
@@ -717,6 +718,22 @@ class ZammadAgentPanelContractTest < Minitest::Test
                                                   'expected_sha256' => preview.fetch(:body_sha256) })
       remainder = controller.send(:article_content)
       assert body == actual + remainder.fetch(:body), 'Full article must resume from the end of the preview'
+    end
+  end
+
+  def test_portal_conversation_names_the_signed_in_person_so_the_portal_can_assign_to_them
+    ticket = Ticket.record = Ticket.new(id: 42)
+    ticket.define_singleton_method(:group_id) { 4 }
+    controller = Api::V1::WasalxPortalWorkspaceController.new
+    controller.instance_variable_set(:@actor, FakeUser.new(%w[ticket.agent], 77, [4]))
+    controller.instance_variable_set(:@input, { 'ticket_id' => '42' })
+    { ticket_summary: { id: '42', owner_id: '1' }, channel: 'whatsapp', reply_allowed?: true, ticket_owners: [], ticket_groups: [], ticket_states: [],
+      ticket_upload_constraints: {}, conversations: Struct.new(:id) { def detail(_ticket) = {} }.new }.each do |name, value|
+      controller.define_singleton_method(name) { |*| value }
+    end
+
+    Wasalx::PortalAvailability.stub(:owners, []) do
+      assert_equal '77', controller.send(:show).fetch(:viewer_id)
     end
   end
 

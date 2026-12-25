@@ -62,7 +62,7 @@ module Wasalx
     def templates
       keys!(%w[ticket_id])
       ticket = whatsapp_ticket!
-      return { window: 'UNKNOWN', templates: [] } unless ticket.wasalx_bot_state == 'HUMAN'
+      return { window: 'UNKNOWN', templates: [] } unless ticket.wasalx_bot_state == 'HUMAN' && writable?(ticket)
 
       result = remote('ticket-templates/catalog', target(ticket))
       { window: result.fetch('window'), templates: result.fetch('templates').map { |row| present_template(row) } }
