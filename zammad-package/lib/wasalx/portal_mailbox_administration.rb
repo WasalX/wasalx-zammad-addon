@@ -289,9 +289,12 @@ module Wasalx
                                  config['port'].is_a?(Integer) && (1..65535).cover?(config['port']) &&
                                  %w[TLS STARTTLS].include?(config['security'])
 
-      options = (old&.dig(:options) || {}).deep_dup.merge(host: host, port: config['port'],
-                                                          user: text!(config['user'], 320), ssl_verify: true)
-      password = @input.fetch('credentials', {}).fetch(direction, old&.dig(:options, :password))
+      user = text!(config['user'], 320)
+      saved = old&.dig(:options) || {}
+      options = saved.deep_dup.merge(host: host, port: config['port'], user: user, ssl_verify: true)
+      # A saved password belongs to one account on one server; it must never reach another.
+      reusable = saved[:password] if saved[:host].to_s.downcase == host && saved[:user].to_s == user
+      password = @input.fetch('credentials', {}).fetch(direction, reusable)
       raise ArgumentError unless password.is_a?(String) && password.length.between?(1, 4096) && !password.include?("\0")
 
       options[:password] = password
