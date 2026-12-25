@@ -146,6 +146,12 @@ class PortalConversationsContract < Minitest::Test
     assert_equal({ 'waiting' => 2, 'mine' => 1, 'all' => 2 }, page[:counts])
   end
 
+  def test_group_rows_carry_only_valid_tags
+    rows = [group(GROUPS[0], at(2), tags: ['VIP', 'شريك', nil, 7, '', 'a' * 251]), group(GROUPS[1], at(1), tags: { 'VIP' => 1 })]
+    page = list(workspace: Workspace.new(items: rows)).list
+    assert_equal [['VIP', 'شريك'], []], page[:items].map { |item| item[:tags] }
+  end
+
   def test_kind_follows_the_native_channel_and_a_case_without_a_visible_group_stays_reachable
     tickets = { 1 => [ticket(1), at(4)], 2 => [ticket(2), at(3)], 3 => [ticket(3, wasalx_connection_id: CONNECTION, wasalx_group_id: '1@g.us'), at(2)],
       4 => [ticket(4, wasalx_connection_id: CONNECTION, wasalx_bot_state: 'HUMAN'), at(1)] }
