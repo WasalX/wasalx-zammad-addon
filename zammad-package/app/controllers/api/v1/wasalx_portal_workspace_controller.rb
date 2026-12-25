@@ -20,6 +20,7 @@ require_relative '../../../../lib/wasalx/portal_fields'
 require_relative '../../../../lib/wasalx/portal_saved_replies'
 require_relative '../../../../lib/wasalx/portal_reports'
 require_relative '../../../../lib/wasalx/portal_rating'
+require_relative '../../../../lib/wasalx/ticket_states'
 
 class Api::V1::WasalxPortalWorkspaceController < ApplicationController
   include Wasalx::PortalGroups
@@ -29,6 +30,10 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
   class ReauthenticationRequired < StandardError; end
   Attachment = Struct.new(:data, :filename, :content_type, :disposition)
   ARTICLE_PREVIEW_LIMIT = 50_000
+  WHATSAPP_BODY_LIMIT = 4096
+  # Email and internal notes have no WhatsApp limit.
+  NATIVE_BODY_LIMIT = 20_000
+  OWNER_LIMIT = 1000
   class ArticleWriter
     include CreatesTicketArticles
     attr_reader :current_user
@@ -155,15 +160,15 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
   end
 
   def ticket_owners(group_id)
-    User.where(active: true).joins(roles: :permissions).where(permissions: { name: 'ticket.agent' }).distinct.order(:id).select do |user|
-      !Wasalx::ServiceIdentity.automation?(user) && user.group_access?(group_id, 'full')
-    end.tap { |rows| raise ArgumentError if rows.length > 1000 }
+    return [] unless Group.exists?(id: group_id, active: true)
+
+    Wasalx::ServiceIdentity.humans(User.group_access(group_id, 'full').to_a.uniq).sort_by(&:id).first(OWNER_LIMIT)
   end
 
   def ticket_states
     %w[open closed].filter_map do |name|
-      state = Ticket::State.find_by(name: name, active: true)
-      { id: state.id.to_s, name: state.name, closed: state.state_type.name == 'closed' } if state
+      state = Wasalx::TicketStates.current(name)
+      { id: state.id.to_s, name: state.name, closed: name == 'closed' } if state
     end
   end
 
@@ -401,7 +406,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       body = @input['body']
       internal = @input['internal']
       raise ArgumentError unless title.is_a?(String) && title.strip.length.between?(1, 200) &&
-        !title.match?(/[[:cntrl:]]/) && body.is_a?(String) && body.length <= 4096 &&
+        !title.match?(/[[:cntrl:]]/) && body.is_a?(String) && body.length <= NATIVE_BODY_LIMIT &&
         (!body.strip.empty? || Array(@input['attachment_ids']).any?) && !body.match?(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/) && [true, false].include?(internal)
       group = Group.find(positive!(@input['group_id']))
       raise Exceptions::Forbidden unless group.active && TicketPolicy.new(@actor, Ticket.new(group_id: group.id)).create?
@@ -442,11 +447,12 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     end
   end
 
-  def reply_draft!
+  def reply_draft!(ticket)
     body = @input['body']
     internal = @input['internal']
+    limit = internal == true || channel(ticket) == 'email' ? NATIVE_BODY_LIMIT : WHATSAPP_BODY_LIMIT
     raise ArgumentError unless [true, false].include?(internal) && body.is_a?(String) &&
-      body.length <= 4096 && (!body.strip.empty? || Array(@input['attachment_ids']).any?) && !body.match?(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/)
+      body.length <= limit && (!body.strip.empty? || Array(@input['attachment_ids']).any?) && !body.match?(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/)
     [body, internal]
   end
 
@@ -455,7 +461,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     ticket = ticket!(write: true)
     version = ticket.updated_at.utc.iso8601(6)
     raise Conflict unless @input['expected_updated_at'] == version
-    body, internal = reply_draft!
+    body, internal = reply_draft!(ticket)
     uploads = ticket_uploads!
     raise Exceptions::Forbidden unless TicketPolicy.new(@actor, ticket).follow_up?
     attachment_binding = uploads.empty? ? [] : UploadCache.new(uploads.fetch(:form_id)).attachments(created_by_id: @actor.id).map do |file|
@@ -547,7 +553,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       scope = scope.where(state_id: Ticket::State.where(state_type_id: Ticket::StateType.where(name: types).select(:id)).select(:id))
     end
     scope = scope.where('tickets.id < ?', positive!(@input['before'])) if @input['before']
-    rows = scope.order(id: :desc).limit(page_limit + 1).to_a
+    rows = scope.includes(:group, :owner, :customer, state: :state_type).order(id: :desc).limit(page_limit + 1).to_a
     { items: rows.first(page_limit).map { |ticket| ticket_summary(ticket) },
       next_cursor: rows.length > page_limit ? rows[page_limit - 1].id.to_s : nil }
   end
@@ -650,8 +656,9 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
 
   def channel(ticket)
     return 'whatsapp' if ticket.wasalx_connection_id.present?
-    first = Ticket::Article.where(ticket_id: ticket.id, internal: false).order(:id).first
-    first&.type&.name == 'email' ? 'email' : 'other'
+    # Only the type: the first email can hold megabytes.
+    type_id = Ticket::Article.where(ticket_id: ticket.id, internal: false).order(:id).pick(:type_id)
+    type_id && Ticket::Article::Type.lookup(id: type_id)&.name == 'email' ? 'email' : 'other'
   end
 
   def operation_id!
@@ -732,7 +739,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
   end
 
   def reply(ticket)
-    body, internal = reply_draft!
+    body, internal = reply_draft!(ticket)
     raise Exceptions::Forbidden unless internal || reply_allowed?(ticket)
     raise Exceptions::Forbidden unless TicketPolicy.new(@actor, ticket).follow_up?
     email_sender = Wasalx::PortalEmailSender.lock!(ticket.group) if !internal && channel(ticket) == 'email'

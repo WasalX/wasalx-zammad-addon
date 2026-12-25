@@ -16,6 +16,8 @@ require Rails.root.join('lib/wasalx/membership_access')
 require Rails.root.join('lib/wasalx/routing_configuration')
 require Rails.root.join('lib/wasalx/reply_preview')
 require Rails.root.join('lib/wasalx/portal_rating')
+require Rails.root.join('lib/wasalx/ticket_states')
+require Rails.root.join('lib/wasalx/addon_message')
 
 Rails.application.config.to_prepare do
   expiry = Wasalx::PortalUploadExpiry::Cleanup

@@ -228,9 +228,10 @@ module Wasalx
         if @kind == 'MAILBOX_SIGNATURE_SAVE'
           result = save_signature(operation)
         else
-          Channel.connection.execute(
-            "SELECT pg_advisory_xact_lock(#{self.class.effect_lock_key(id!(@input['mailbox_id']))})"
-          ) unless @kind == 'MAILBOX_CREATE'
+          # A running mailbox test holds this lock for up to two minutes; answer at once instead of waiting.
+          raise Conflict unless @kind == 'MAILBOX_CREATE' || Channel.connection.select_value(
+            "SELECT pg_try_advisory_xact_lock(#{self.class.effect_lock_key(id!(@input['mailbox_id']))})"
+          )
           authorize!
           channel = @kind == 'MAILBOX_CREATE' ? nil : channel!
           channel.lock! if channel

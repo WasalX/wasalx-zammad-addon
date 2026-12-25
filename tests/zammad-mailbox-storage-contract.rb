@@ -45,7 +45,7 @@ end
 
 module StorageFixture
   class << self
-    attr_accessor :rows, :receipts, :error, :depth, :rollbacks, :mailbox
+    attr_accessor :rows, :receipts, :error, :depth, :rollbacks, :mailbox, :testing, :jobs
   end
 end
 
@@ -100,7 +100,10 @@ class Channel
   end
 
   def self.connection
-    @connection ||= Object.new.tap { |value| value.define_singleton_method(:execute) { |_sql| nil } }
+    @connection ||= Object.new.tap do |value|
+      value.define_singleton_method(:execute) { |_sql| nil }
+      value.define_singleton_method(:select_value) { |sql| sql.include?('pg_try_advisory_xact_lock') ? !StorageFixture.testing : raise(sql) }
+    end
   end
 
   def initialize(**)
@@ -129,12 +132,21 @@ class WasalxAdminOperation
 end
 
 require_relative '../zammad-package/lib/wasalx/portal_mailbox_administration'
+require_relative '../zammad-package/lib/wasalx/mailbox_verification'
+
+module Delayed
+  module Job
+    def self.enqueue(job, **options) = StorageFixture.jobs << [job, options]
+  end
+end
 
 class MailboxStorageContractTest < Minitest::Test
   def setup
     StorageFixture.rows = []
     StorageFixture.receipts = []
     StorageFixture.mailbox = nil
+    StorageFixture.testing = false
+    StorageFixture.jobs = []
     StorageFixture.depth = StorageFixture.rollbacks = 0
     @prior = ENV.values_at('WASALX_MAIL_ALLOWED_HOSTS', 'WASALX_SERVICE_JWT_SECRET')
     ENV['WASALX_MAIL_ALLOWED_HOSTS'] = 'mail.fixture.test'
@@ -205,6 +217,14 @@ class MailboxStorageContractTest < Minitest::Test
       assert_equal({ state: 'UNKNOWN' }, result)
       assert_empty StorageFixture.receipts
     end
+  end
+
+  def test_changes_answer_at_once_while_a_mailbox_test_is_running
+    StorageFixture.testing = true
+    envelope = @envelope.merge('operation' => 'MAILBOX_PAUSE',
+      'input' => { 'operation_id' => @operation, 'mailbox_id' => '1', 'expected_version' => 'a' * 64 })
+    assert_raises(Wasalx::PortalMailboxAdministration::Conflict) { invoke(envelope) }
+    assert_empty StorageFixture.receipts
   end
 
   def test_record_not_found_keeps_native_semantics_after_rollback

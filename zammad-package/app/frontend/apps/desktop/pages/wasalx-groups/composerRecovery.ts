@@ -21,23 +21,18 @@ export type GroupSendRecovery = {
 }
 
 // The session ledger survives a hard reload while remaining isolated to this
-// browser tab. The CSRF-derived scope prevents a later login in the same tab
-// from inheriting another agent's unfinished message. The in-memory copy is a
+// browser tab. The server issues one stable scope per agent, so a later login in
+// the same tab never inherits another agent's unfinished message. The in-memory copy is a
 // fallback for browsers that deny session storage.
 // A cleared entry stays as a tombstone if browser storage refuses deletion.
 // Otherwise a later read could resurrect an acknowledged send from storage.
 const recoveries = new Map<string, GroupSendRecovery | null>()
 const STORAGE_PREFIX = 'wasalx:group-send-recovery:'
 
-export const composerRecoveryScope = (csrfToken: string | undefined) => {
-  if (!csrfToken) return `ephemeral:${globalThis.crypto.randomUUID()}`
-  let hash = 2166136261
-  for (const value of csrfToken) {
-    hash ^= value.codePointAt(0) ?? 0
-    hash = Math.imul(hash, 16777619)
-  }
-  return `session:${(hash >>> 0).toString(36)}:${csrfToken.length}`
-}
+export const composerRecoveryScope = (serverScope?: unknown) =>
+  typeof serverScope === 'string' && /^[a-f0-9]{64}$/u.test(serverScope)
+    ? `agent:${serverScope}`
+    : `ephemeral:${globalThis.crypto.randomUUID()}`
 
 const key = (scope: string, groupId: string) => `${scope}:${groupId}`
 const storageKey = (scope: string, groupId: string) => `${STORAGE_PREFIX}${key(scope, groupId)}`

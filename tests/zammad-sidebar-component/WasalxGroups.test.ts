@@ -8,7 +8,7 @@ import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import axe from 'axe-core'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { nextTick, ref } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 
 import WasalxGroups from '../../zammad-package/app/frontend/apps/desktop/pages/wasalx-groups/views/WasalxGroups.vue'
 import {
@@ -22,6 +22,7 @@ import { replace, route } from './stubs/vue-router'
 const groupId = '12000000-0000-4000-8000-000000000001'
 const secondGroupId = '12000000-0000-4000-8000-000000000002'
 const messageId = '13000000-0000-4000-8000-000000000001'
+const agentScope = 'a'.repeat(64)
 const wahaMediaCapabilities = {
   accepted: [
     { mime_type: 'image/png', maximum_bytes: 15_000_000 },
@@ -97,6 +98,7 @@ const errorResponse = (status = 503) =>
 const groupPage = (items: unknown[], nextCursor: string | null = null) => ({
   items,
   next_cursor: nextCursor,
+  composer_scope: agentScope,
 })
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -232,11 +234,8 @@ describe('WhatsApp Groups workspace', () => {
   beforeEach(() => {
     route.query = {}
     replace.mockReset()
-    clearGroupSendRecovery(composerRecoveryScope('test-csrf-token'), groupId)
-    clearGroupSendRecovery(
-      composerRecoveryScope('test-csrf-token'),
-      secondGroupId,
-    )
+    clearGroupSendRecovery(composerRecoveryScope(agentScope), groupId)
+    clearGroupSendRecovery(composerRecoveryScope(agentScope), secondGroupId)
     fetchMock.mockReset()
     vi.mocked(globalThis.crypto.randomUUID).mockReturnValue(
       '00000000-0000-4000-8000-000000000042',
@@ -515,8 +514,92 @@ describe('WhatsApp Groups workspace', () => {
     }
   })
 
+  // Zammad keeps this page mounted inside KeepAlive while another page is shown.
+  const mountKept = async () => {
+    const shown = ref(true)
+    const wrapper = mount(
+      defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, {
+            default: () => (shown.value ? h(WasalxGroups) : null),
+          }),
+      }),
+      {
+        global: {
+          config: { globalProperties: { $t: (message: string) => message } },
+        },
+      },
+    )
+    await flushPromises()
+    return { shown, wrapper }
+  }
+  const requested = (suffix: string) =>
+    fetchMock.mock.calls.filter(([input]) => String(input).endsWith(suffix))
+
+  test('a link followed while the page was hidden never leaves the previous group open for a reply', async () => {
+    const { shown, wrapper } = await mountKept()
+    await wrapper.get('textarea').setValue('Only for Riyadh')
+    shown.value = false
+    await flushPromises()
+    route.query = { group: secondGroupId }
+    shown.value = true
+    await nextTick()
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    await flushPromises()
+    expect(wrapper.get('.wasalx-conversation').text()).toContain('Jeddah Team')
+    expect(wrapper.html()).not.toContain('Only for Riyadh')
+    expect(
+      fetchMock.mock.calls.some(([input]) =>
+        String(input).includes(`/groups/${secondGroupId}/messages`),
+      ),
+    ).toBe(true)
+  })
+
+  test('a hidden page neither refreshes nor marks messages read, and reads each message once', async () => {
+    vi.useFakeTimers()
+    const { shown } = await mountKept()
+    await vi.advanceTimersByTimeAsync(13_000)
+    expect(requested('/read')).toHaveLength(1)
+    shown.value = false
+    await flushPromises()
+    messageSnapshot = [
+      { ...messageSnapshot[0], id: '13000000-0000-4000-8000-000000000077' },
+    ]
+    const before = fetchMock.mock.calls.length
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(fetchMock).toHaveBeenCalledTimes(before)
+    shown.value = true
+    await flushPromises()
+    expect(requested('/read')).toHaveLength(2)
+  })
+
+  test('refreshes slow down while the service is failing', async () => {
+    vi.useFakeTimers()
+    await mountKept()
+    const working = fetchMock.getMockImplementation()
+    fetchMock.mockImplementation(async () => errorResponse())
+    const before = fetchMock.mock.calls.length
+    await vi.advanceTimersByTimeAsync(120_000)
+    const attempts = requested('/messages?limit=50').length
+    expect(fetchMock.mock.calls.length - before).toBeLessThan(20)
+    assert.ok(working)
+    fetchMock.mockImplementation(working)
+    await vi.advanceTimersByTimeAsync(130_000)
+    expect(requested('/messages?limit=50').length - attempts).toBeGreaterThan(5)
+  })
+
+  test('an unfinished message is recovered for its own agent only', () => {
+    expect(composerRecoveryScope(agentScope)).toBe(
+      composerRecoveryScope(agentScope),
+    )
+    expect(composerRecoveryScope('b'.repeat(64))).not.toBe(
+      composerRecoveryScope(agentScope),
+    )
+    expect(composerRecoveryScope(undefined)).toMatch(/^ephemeral:/u)
+  })
+
   test('recovers the exact idempotent send after a hard module reload', async () => {
-    const scope = composerRecoveryScope('test-csrf-token')
+    const scope = composerRecoveryScope(agentScope)
     writeGroupSendRecovery(scope, {
       groupId,
       signature: 'same-payload',
@@ -542,7 +625,7 @@ describe('WhatsApp Groups workspace', () => {
   })
 
   test('keeps the latest in-memory recovery when browser storage stops accepting writes', () => {
-    const scope = composerRecoveryScope('test-csrf-token')
+    const scope = composerRecoveryScope(agentScope)
     const recovery = {
       groupId,
       signature: 'old-payload',

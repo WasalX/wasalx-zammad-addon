@@ -4,7 +4,11 @@ require 'timeout'
 
 module Wasalx
   # Native Delayed::Job payload contains identifiers/binding only; credentials stay in Channel.
-  MailboxVerification = Struct.new(:channel_id, :version, :binding) do
+  MailboxVerification = Struct.new(:channel_id, :version, :binding, :checks) do
+    # One mailbox check per job: waiting inside a job would hold up all other background work.
+    self::MAXIMUM_CHECKS = 9
+    self::CHECK_INTERVAL = 5
+
     def perform
       Channel.connection_pool.with_connection do |connection|
         key = PortalMailboxAdministration.effect_lock_key(channel_id)
@@ -63,23 +67,22 @@ module Wasalx
         end
         transition!('AWAITING')
       end
-      9.times do
-        bound_actor!
-        channel = Channel.find(channel_id)
-        return unless current!(channel)
-        driver = Channel::Driver::Imap.new
-        begin
-          result = Timeout.timeout(15) { driver.verify_transport(channel.options.fetch(:inbound).fetch(:options).deep_dup, marker) }
-          if result[:result] == 'ok'
-            transition!('VERIFIED')
-            return
-          end
-        ensure
-          driver.disconnect
-        end
-        sleep 5
+      bound_actor!
+      channel = Channel.find(channel_id)
+      return unless current!(channel)
+      driver = Channel::Driver::Imap.new
+      begin
+        result = Timeout.timeout(15) { driver.verify_transport(channel.options.fetch(:inbound).fetch(:options).deep_dup, marker) }
+      ensure
+        driver.disconnect
       end
-      transition!('UNKNOWN')
+      return transition!('VERIFIED') if result[:result] == 'ok'
+
+      completed = checks.to_i + 1
+      return transition!('UNKNOWN') if state == 'UNKNOWN' || completed >= self.class::MAXIMUM_CHECKS
+
+      Delayed::Job.enqueue(self.class.new(channel_id, version, binding, completed),
+                           queue: 'default', run_at: Time.current + self.class::CHECK_INTERVAL)
     rescue StandardError
       # Never serialize/log native errors: authentication and server notices may contain secrets.
       transition!('UNKNOWN')

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026 WasalX -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import CommonButton from '#desktop/components/CommonButton/CommonButton.vue'
@@ -73,7 +73,7 @@ type Ticket = {
   links: Array<{ article_id: string | null, message_id: string }>
 }
 type TicketPage = { items: Ticket[], next_cursor: string | null }
-type GroupPage = { items: Group[], next_cursor: string | null }
+type GroupPage = { items: Group[], next_cursor: string | null, composer_scope?: string }
 type TicketGroup = { id: string, name: string }
 type TicketResult = { ticket_id: string, ticket_number: string, article_id: string }
 type TicketFailure = { message: string, retry: 'snapshot' | 'more' }
@@ -167,7 +167,13 @@ let refreshCount = 0
 let conversationGeneration = 0
 let contextGeneration = 0
 let ticketListGeneration = 0
-const recoveryScope = composerRecoveryScope(document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content)
+let recoveryScope = composerRecoveryScope()
+let agentScope: string | undefined
+// Zammad keeps this page alive behind other pages; a hidden page must not poll, mark messages read or change the URL.
+let active = true
+let refreshFailures = 0
+let acknowledgedMessage: string | undefined
+const replaceRoute = async (to: Parameters<typeof router.replace>[0]) => { if (active) await router.replace(to) }
 
 const selectedGroup = computed(() => groups.value.find((group) => group.id === selectedGroupId.value) ?? null)
 const composerBusy = computed(() => sending.value || uploading.value || recording.value || voiceStarting.value || removingAttachmentIds.value.size > 0)
@@ -401,6 +407,17 @@ const abandonComposer = (groupId: string | null) => {
   if (groupId && !exactRecovery) clearGroupSendRecovery(recoveryScope, groupId)
   if (hadUpload && !exactRecovery) void destroyUploadCache(cacheId).catch(() => undefined)
   resetComposer()
+}
+const adoptAgentScope = (scope: string | undefined) => {
+  if (!scope || scope === agentScope) return
+  if (agentScope) {
+    // Another agent signed in while this page stayed alive.
+    abandonComposer(selectedGroupId.value)
+    clearConversationState()
+    selectedGroupId.value = null
+  }
+  agentScope = scope
+  recoveryScope = composerRecoveryScope(scope)
 }
 const restoreComposer = (groupId: string) => {
   const recovery = readGroupSendRecovery(recoveryScope, groupId)
@@ -639,6 +656,7 @@ const loadGroups = async (
     if (!after && prioritizedGroupId) parameters.set('selected', prioritizedGroupId)
     const value = await json<GroupPage>(`/api/v1/wasalx/group_workspace/groups?${parameters}`, { signal: activeGroupRequest.signal })
     if (activeGroupRequest.signal.aborted) return false
+    adoptAgentScope(value.composer_scope)
     if (prioritizedGroupId && !scopeOverride) {
       const requested = value.items.find((group) => group.id === prioritizedGroupId)
       const scopedFilter = requested?.access_scope ?? filter.value
@@ -665,7 +683,7 @@ const loadGroups = async (
       if (previousGroupId && previousGroupId !== nextGroupId) clearConversationState()
       selectedGroupId.value = nextGroupId
       if (previousGroupId !== nextGroupId && !requestedGroup) {
-        void router.replace({ query: { ...route.query, group: nextGroupId ?? undefined, message: undefined } })
+        void replaceRoute({ query: { ...route.query, group: nextGroupId ?? undefined, message: undefined } })
       }
     }
     return true
@@ -789,9 +807,7 @@ const loadConversation = async (groupId: string, quiet = false, refreshTickets =
     }
     if (scrollAnchor) await restoreScrollAnchor(scrollAnchor)
     const latest = nextMessages.find((message) => message.source_kind !== 'DELIVERY')
-    if (latest && !browsingHistory && nearLatest) void json(`/api/v1/wasalx/group_workspace/groups/${groupId}/read`, {
-      method: 'POST', body: JSON.stringify({ message_id: latest.id }), signal: activeRequest.signal,
-    }).then(() => { const group = groups.value.find((item) => item.id === groupId); if (group) group.unread_count = 0 }).catch(() => undefined)
+    if (latest && !browsingHistory && nearLatest) void markRead(groupId, latest.id, activeRequest.signal)
     const requestedMessage = typeof route.query.message === 'string' ? route.query.message : null
     if (!quiet) {
       loadingConversation.value = false
@@ -806,7 +822,7 @@ const loadConversation = async (groupId: string, quiet = false, refreshTickets =
       clearConversationState()
       const next = groups.value.find((group) => filter.value === 'ALL' || group.access_scope === filter.value)
       selectedGroupId.value = next?.id ?? null
-      void router.replace({ query: { ...route.query, group: next?.id, message: undefined } })
+      void replaceRoute({ query: { ...route.query, group: next?.id, message: undefined } })
     } else conversationFailure.value = __('Group conversation could not be loaded. Try again.')
   } finally {
     if (request === activeRequest) {
@@ -820,7 +836,7 @@ const loadConversation = async (groupId: string, quiet = false, refreshTickets =
 const selectGroup = (group: Group) => {
   if (group.id === selectedGroupId.value) return
   selectedGroupId.value = group.id
-  void router.replace({ query: { ...route.query, group: group.id, message: undefined } })
+  void replaceRoute({ query: { ...route.query, group: group.id, message: undefined } })
 }
 const retryConversation = () => selectedGroupId.value
   ? loadConversation(selectedGroupId.value, messages.value.length > 0)
@@ -866,7 +882,7 @@ const showContext = async (messageId: string) => {
     detachedFromLatest.value = true
     olderFailure.value = null
     highlightedMessageId.value = messageId
-    await router.replace({ query: { ...route.query, group: groupId, message: messageId } })
+    await replaceRoute({ query: { ...route.query, group: groupId, message: messageId } })
     await nextTick()
     if (unmounted || selectedGroupId.value !== groupId || conversationGeneration !== generation
       || contextGeneration !== activeContextGeneration) return
@@ -887,7 +903,7 @@ const returnToLatest = async () => {
   highlightedMessageId.value = null
   detachedFromLatest.value = false
   newMessageCount.value = 0
-  await router.replace({ query: { ...route.query, group: groupId, message: undefined } })
+  await replaceRoute({ query: { ...route.query, group: groupId, message: undefined } })
   await loadConversation(groupId)
   await scrollToLatest()
 }
@@ -939,7 +955,7 @@ const send = async () => {
   sendFailure.value = null
   const staged = stagedAttachments[0]
   const pendingId = `pending-${requestToken}`
-  if (highlightedMessageId.value) await router.replace({ query: { ...route.query, group: groupId, message: undefined } })
+  if (highlightedMessageId.value) await replaceRoute({ query: { ...route.query, group: groupId, message: undefined } })
   detachedFromLatest.value = false
   highlightedMessageId.value = null
   newMessageCount.value = 0
@@ -1203,23 +1219,30 @@ const linkedMessageContext = (messageId: string) => {
   return `${messageSenderName(message)} · ${formatTime(message.provider_timestamp)} · ${ticketTitlePart(preview, __('Message'), 80)}`
 }
 
-const isNearLatest = () => !timeline.value || timeline.value.scrollHeight - timeline.value.scrollTop - timeline.value.clientHeight < 120
+const isNearLatest = () => active && (!timeline.value || timeline.value.scrollHeight - timeline.value.scrollTop - timeline.value.clientHeight < 120)
 const onTimelineScroll = () => {
   if (timeline.value?.scrollHeight === timelineHeight && timeline.value.clientHeight === timelineClientHeight) followingLatest = isNearLatest()
 }
-const markLatestRead = async () => {
-  const groupId = selectedGroupId.value
-  const latest = messages.value.find((message) => message.source_kind !== 'DELIVERY')
-  if (!groupId || !latest) return
+const markRead = async (groupId: string, messageId: string, signal?: AbortSignal) => {
+  if (!active) return
+  const acknowledged = `${groupId}:${messageId}`
   try {
-    await json(`/api/v1/wasalx/group_workspace/groups/${groupId}/read`, {
-      method: 'POST', body: JSON.stringify({ message_id: latest.id }),
-    })
-    if (selectedGroupId.value === groupId) {
-      const group = groups.value.find((item) => item.id === groupId)
-      if (group) group.unread_count = 0
+    if (acknowledgedMessage !== acknowledged) {
+      acknowledgedMessage = acknowledged
+      await json(`/api/v1/wasalx/group_workspace/groups/${groupId}/read`, {
+        method: 'POST', body: JSON.stringify({ message_id: messageId }), signal,
+      })
     }
-  } catch { /* A later refresh retries the read cursor without blocking the operator. */ }
+    const group = groups.value.find((item) => item.id === groupId)
+    if (group) group.unread_count = 0
+  } catch {
+    // A later refresh retries the read cursor without blocking the operator.
+    if (acknowledgedMessage === acknowledged) acknowledgedMessage = undefined
+  }
+}
+const markLatestRead = async () => {
+  const latest = messages.value.find((message) => message.source_kind !== 'DELIVERY')
+  if (selectedGroupId.value && latest) await markRead(selectedGroupId.value, latest.id)
 }
 const scrollToLatest = async (advanceReadCursor = true, animate = true) => {
   await nextTick()
@@ -1270,19 +1293,21 @@ watch(filter, () => {
 })
 
 const scheduleRefresh = () => {
-  if (unmounted || document.visibilityState !== 'visible') return
+  if (unmounted || !active || document.visibilityState !== 'visible') return
   if (refreshTimer) window.clearTimeout(refreshTimer)
-  refreshTimer = window.setTimeout(() => void refresh(), 4_500 + Math.floor(Math.random() * 1_501))
+  const delay = 4_500 + Math.floor(Math.random() * 1_501)
+  refreshTimer = window.setTimeout(() => void refresh(), Math.min(delay * 2 ** refreshFailures, 60_000))
 }
 const refresh = async () => {
-  if (unmounted || refreshRunning) return
+  if (unmounted || !active || refreshRunning) return
   refreshRunning = true
   try {
     if (document.visibilityState !== 'visible') return
     refreshCount += 1
-    const refreshSupportingData = refreshCount % 6 === 0
+    const refreshSupportingData = refreshCount % 6 === 0 || Boolean(groupFailure.value)
     if (refreshSupportingData) await loadGroups(true)
     if (selectedGroupId.value) await loadConversation(selectedGroupId.value, true, refreshSupportingData)
+    refreshFailures = groupFailure.value || conversationFailure.value ? Math.min(refreshFailures + 1, 4) : 0
   } finally {
     refreshRunning = false
     if (document.visibilityState === 'visible') scheduleRefresh()
@@ -1297,6 +1322,25 @@ const handleVisibilityChange = () => {
 onMounted(() => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
   const requested = typeof route.query.group === 'string' ? route.query.group : undefined
+  void loadGroups(false, null, requested).finally(scheduleRefresh)
+})
+onDeactivated(() => {
+  active = false
+  if (refreshTimer) window.clearTimeout(refreshTimer)
+})
+onActivated(() => {
+  if (active) return
+  active = true
+  const requested = typeof route.query.group === 'string' ? route.query.group : undefined
+  if (!requested || requested === selectedGroupId.value) {
+    const linkedMessage = requested && typeof route.query.message === 'string' ? route.query.message : null
+    if (linkedMessage && linkedMessage !== highlightedMessageId.value) void showContext(linkedMessage)
+    void refresh()
+    return
+  }
+  // A link from a ticket names another group: never leave the previous composer open for it.
+  selectedGroupId.value = null
+  groupCursorHistory.value = []
   void loadGroups(false, null, requested).finally(scheduleRefresh)
 })
 onBeforeUnmount(() => {

@@ -96,6 +96,29 @@ class TenantServiceIdentityContract < Minitest::Test
     Setting.value = @receipt
   end
 
+  def test_a_page_of_users_keeps_only_people
+    marked, scoped, bound = [6, 7, 8].map { |id| NativeUser.new(id) }
+    marked.preferences = { Guard::MARKER => { 'tenant_id' => 'x' } }
+    scoped.permission_names = %w[wasalx_privacy]
+    @receipt['automation_native_user_id'] = '8'
+    User.define_singleton_method(:joins) do |*|
+      Object.new.tap do |query|
+        query.define_singleton_method(:where) { |id:, permissions:| @rows = User.records.values.select { |user| id.include?(user.id) && (user.permission_names & permissions[:name]).any? }; self }
+        query.define_singleton_method(:distinct) { self }
+        query.define_singleton_method(:pluck) { |name| @rows.map { |user| user.public_send(name) } }
+      end
+    end
+    page = [@human, @machine, marked, scoped, bound]
+    User.records = page.to_h { |user| [user.id, user] }
+    assert_equal [@human], Guard.humans(page)
+    assert_equal page.reject { |user| Guard.automation?(user) }, Guard.humans(page)
+    @receipt['phase'] = 'BROKEN'
+    assert_equal [@human, bound], Guard.humans(page)
+    assert_empty Guard.humans([])
+  ensure
+    User.define_singleton_method(:joins) { |*| self }
+  end
+
   def test_fresh_receipt_binds_real_owner_without_inventing_a_retired_predecessor
     @receipt['schema_version'] = 2
     @receipt['origin'] = 'FRESH'

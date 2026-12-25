@@ -180,7 +180,7 @@ class Ticket
 end
 
 class Ticket::State
-  Record = Struct.new(:id, :name, :state_type_id)
+  Record = Struct.new(:id, :name, :state_type_id, :default_close)
   RECORDS = {
     2 => Record.new(2, 'open', 2),
     4 => Record.new(4, 'closed', 5)
@@ -222,7 +222,14 @@ class Ticket::Article
 
     def where(**attributes)
       matches = records.values.select { |article| attributes.all? { |key, value| article.public_send(key) == value } }
-      Object.new.tap { |relation| relation.define_singleton_method(:find_each) { matches.each } }
+      Object.new.tap do |relation|
+        relation.define_singleton_method(:select) do |*columns|
+          raise 'message bodies are not needed to close a ticket' if columns.empty? || columns.include?(:body)
+
+          self
+        end
+        relation.define_singleton_method(:find_each) { matches.each }
+      end
     end
 
     def create!(attributes)
@@ -233,15 +240,15 @@ class Ticket::Article
 end
 
 class Ticket::Article::Sender
-  Record = Struct.new(:name)
+  Record = Struct.new(:name, :id)
   RECORDS = {
-    1 => Record.new('Agent'),
-    2 => Record.new('Customer'),
-    3 => Record.new('System')
+    1 => Record.new('Agent', 1),
+    2 => Record.new('Customer', 2),
+    3 => Record.new('System', 3)
   }.freeze
 
-  def self.lookup(id:)
-    RECORDS[id]
+  def self.lookup(id: nil, name: nil)
+    id ? RECORDS[id] : find_by(name: name)
   end
 
   def self.find_by(name:)
@@ -250,15 +257,15 @@ class Ticket::Article::Sender
 end
 
 class Ticket::Article::Type
-  Record = Struct.new(:name)
+  Record = Struct.new(:name, :id)
   RECORDS = {
-    10 => Record.new('wasalx group message'),
-    11 => Record.new('note'),
-    12 => Record.new('email')
+    10 => Record.new('wasalx group message', 10),
+    11 => Record.new('note', 11),
+    12 => Record.new('email', 12)
   }.freeze
 
-  def self.lookup(id:)
-    RECORDS[id]
+  def self.lookup(id: nil, name: nil)
+    id ? RECORDS[id] : find_by(name: name)
   end
 
   def self.find_by(name:)
@@ -295,6 +302,8 @@ end
 
 load File.join(ROOT, 'zammad-package/lib/wasalx/client.rb')
 load File.join(ROOT, 'zammad-package/lib/wasalx/routing_configuration.rb')
+load File.join(ROOT, 'zammad-package/lib/wasalx/ticket_states.rb')
+load File.join(ROOT, 'zammad-package/lib/wasalx/addon_message.rb')
 
 class Wasalx::Client
   class << self
@@ -1133,6 +1142,45 @@ class ZammadRuntimeContractTest < Minitest::Test
     refute_includes logs.string, payload.fetch('sender_email')
   end
 
+  def test_ticket_state_retry_exhaustion_leaves_one_note_only_while_the_state_still_applies
+    payload = { 'ticket_id' => 42, 'state_id' => 4 }
+    exhaust = lambda { |connection, state_id|
+      Ticket.records = { 42 => Struct.new(:id, :wasalx_connection_id, :state_id).new(42, connection, state_id) }
+      job = WasalxTicketStateJob.new
+      job.logger = Logger.new(@state_logs = StringIO.new)
+      job.arguments = [payload]
+      WasalxTicketStateJob.retry_contract.fetch(:exhausted).call(job, RuntimeError.new('control API unavailable'))
+    }
+    exhaust.call('', 4)
+    exhaust.call('connection-1', 2)
+    assert_empty Ticket::Article.created_notes
+    exhaust.call('connection-1', 4)
+    note = Ticket::Article.created_notes.fetch(0)
+    assert_equal [42, true, 'System', 'note'], [note[:ticket_id], note[:internal], note[:sender].name, note[:type].name]
+    assert_match(/could not record this ticket's status.*\(WX-TICKET-STATE-TERMINAL\)\z/, note[:body])
+    assert_includes @state_logs.string, 'event=wasalx_ticket_state_retry_exhausted'
+    refute_includes @state_logs.string, 'control API unavailable'
+  end
+
+  def test_ticket_states_follow_the_type_when_an_administrator_renames_them
+    record = Ticket::State::Record
+    rows = []
+    relation = Object.new
+    relation.define_singleton_method(:where) { |**| self }
+    relation.define_singleton_method(:order) { |_column| rows }
+    Ticket::State.define_singleton_method(:joins) { |_association| relation }
+    rows.replace([record.new(4, 'Done', 5), record.new(6, 'Resolved', 5, true)])
+    assert_equal 6, Wasalx::TicketStates.current('closed').id
+    rows.unshift(record.new(9, 'closed', 5))
+    assert_equal 9, Wasalx::TicketStates.current('closed').id
+    rows.replace([record.new(2, 'In progress', 2)])
+    assert_equal 2, Wasalx::TicketStates.current('open').id
+    rows.clear
+    assert_nil Wasalx::TicketStates.current('closed')
+  ensure
+    Ticket::State.singleton_class.remove_method(:joins)
+  end
+
   def test_only_public_agent_wasalx_articles_enqueue
     allowed = FakeArticle.new
     invoke_enqueue(allowed)
@@ -1412,7 +1460,7 @@ class ZammadRuntimeContractTest < Minitest::Test
     assert_respond_to contract.fetch(:wait), :call
     state_contract = WasalxTicketStateJob.retry_contract
     assert_equal Wasalx::Client::TemporaryRequestFailed, state_contract.fetch(:error)
-    assert_equal 8, state_contract.fetch(:attempts)
+    assert_equal 28, state_contract.fetch(:attempts)
     assert_respond_to state_contract.fetch(:wait), :call
   end
 
@@ -1887,7 +1935,7 @@ class QuotedCommandRuntimeContractTest < Minitest::Test
         attributes.fetch(:preferences), attributes.fetch(:wasalx_operation_key), attributes.fetch(:body))
       articles.last
     }
-    override(Ticket::State, :find_by!) { |name:| raise 'wrong state' unless name == 'closed'; Ticket::State::RECORDS.fetch(4) }
+    override(Wasalx::TicketStates, :current) { |type| raise 'wrong state' unless type == 'closed'; Ticket::State::RECORDS.fetch(4) }
     override(Ticket::Article::Type, :lookup) { |name:| raise 'wrong article type' unless name == 'note'; Ticket::Article::Type.find_by(name: name) }
     override(Ticket::Article::Sender, :lookup) { |name:| raise 'wrong article sender' unless name == 'System'; Ticket::Article::Sender.find_by(name: name) }
     agents, queries = @agents, @user_queries

@@ -14,7 +14,15 @@ import {
 import { createNode, type FormKitNode } from '@formkit/core'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import axe from 'axe-core'
-import { markRaw, nextTick, reactive, ref } from 'vue'
+import {
+  defineComponent,
+  h,
+  KeepAlive,
+  markRaw,
+  nextTick,
+  reactive,
+  ref,
+} from 'vue'
 import TicketInformationWasalx from '../../zammad-package/app/frontend/apps/mobile/pages/ticket/views/TicketInformation/TicketInformationWasalx.vue'
 
 import TicketSidebarWasalx from '../../zammad-package/app/frontend/apps/desktop/pages/ticket/components/TicketSidebar/TicketSidebarWasalx/TicketSidebarWasalx.vue'
@@ -903,6 +911,54 @@ describe('TicketSidebarWasalx mounted agent interactions', () => {
     const numberBdi = ticketPanel.get('p bdi')
     expect(numberBdi.attributes('dir')).toBe('ltr')
     expect(numberBdi.text()).toBe('#420042')
+  })
+
+  test('asks less often for a ticket that is not a WhatsApp ticket', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockResolvedValue(response({}, 404) as Response)
+    mountSidebar(false)
+    await settle()
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  test('a ticket kept in the background stops polling until it is shown again', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockResolvedValue(response(panel('SENT')) as Response)
+    const shown = ref(true)
+    const wrapper = mount(
+      defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, {
+            default: () =>
+              shown.value
+                ? h(TicketSidebarWasalx, {
+                    context: { ticket: { value: { internalId: 42 } } },
+                    selected: false,
+                    sidebar: 'wasalx',
+                    sidebarPlugin: { icon: 'whatsapp', title: 'WasalX' },
+                  } as never)
+                : null,
+          }),
+      }),
+      {
+        global: {
+          config: { globalProperties: { $t: (message: string) => message } },
+        },
+      },
+    )
+    mounted.push(wrapper)
+    await settle()
+    shown.value = false
+    await settle()
+    const before = fetchMock.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchMock).toHaveBeenCalledTimes(before)
+    shown.value = true
+    await settle()
+    expect(fetchMock).toHaveBeenCalledTimes(before + 1)
   })
 
   test('refreshes visible delivery state without replacing the current panel with a skeleton', async () => {

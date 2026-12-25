@@ -325,6 +325,7 @@ class Api::V1::WasalxController < ApplicationController
   def group_workspace_groups
     render json: group_workspace_service.groups(limit: params[:limit], after: params[:after],
                                                 selected: params[:selected], scope: params[:scope])
+                                        .merge('composer_scope' => group_composer_scope)
   end
 
   def group_workspace_messages
@@ -431,6 +432,12 @@ class Api::V1::WasalxController < ApplicationController
 
     { request_token: uuid!(input[:request_token], 'template request'), template_id: id,
       template_sha256: digest, parameters: parameters }
+  end
+
+  # One stable opaque name per agent, so a browser never offers an unfinished message to somebody else.
+  def group_composer_scope
+    target = JSON.generate(['group-composer', ENV.fetch('WASALX_TENANT_ID'), ENV.fetch('WASALX_ZAMMAD_INSTANCE_ID'), current_user.id])
+    OpenSSL::HMAC.hexdigest('SHA256', ENV.fetch('WASALX_SERVICE_JWT_SECRET'), target)
   end
 
   def group_workspace_service
