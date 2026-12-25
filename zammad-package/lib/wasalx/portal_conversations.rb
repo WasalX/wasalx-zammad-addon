@@ -338,8 +338,13 @@ module Wasalx
         preview: preview, last_sender: group['last_sender'], last_at: group.fetch('last_at'),
         waiting_since: group['waiting_since'], unread: group.fetch('unread_count'), state: nil, closed: false,
         team: teams[group['team_id']], team_id: teams.key?(group['team_id']) ? group['team_id'] : nil, owner: nil, owner_id: nil,
-        mine: group.fetch('mine'), bot: false, tags: [], connection_id: group.fetch('connection_id'),
+        mine: group.fetch('mine'), bot: false, tags: group_tags(group['tags']), connection_id: group.fetch('connection_id'),
         connection_name: group.fetch('connection_name'), delivery_failed: group.fetch('delivery_failed') }
+    end
+
+    # Older control APIs send no group tags.
+    def group_tags(value)
+      Array(value).select { |tag| tag.is_a?(String) && tag.length.between?(1, 250) }.first(50)
     end
 
     # The control API returns only teams that the actor can read.
