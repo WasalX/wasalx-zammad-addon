@@ -396,6 +396,12 @@ class PortalRatingContract < Minitest::Test
     assert_empty WasalxRatingSetting.rows
   end
 
+  def test_a_team_archived_after_it_was_chosen_does_not_block_later_changes
+    save(team_ids: ['2'])
+    Group.find(2).update!(active: false)
+    assert_equal '2', save(operation_id: OPERATION.sub('9', '8'), expected_version: '1', enabled: false, team_ids: ['2'])[:version]
+  end
+
   def test_only_enabled_private_human_cases_are_captured
     assert_nil closed.last
     save(team_ids: ['2'])

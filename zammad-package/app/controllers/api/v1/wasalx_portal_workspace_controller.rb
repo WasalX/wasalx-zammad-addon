@@ -574,7 +574,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       raise Exceptions::Forbidden unless writable && target.active && TicketPolicy.new(@actor, Ticket.new(group_id: group_id)).create?
     end
     owners = writable ? ticket_owners(group_id) : []
-    ticket_summary(ticket).merge(can_update: writable, can_reply: writable && reply_allowed?(ticket),
+    ticket_summary(ticket).merge(viewer_id: @actor.id.to_s, can_update: writable, can_reply: writable && reply_allowed?(ticket),
       owner_team_id: group_id.to_s, owners: Wasalx::PortalAvailability.owners(owners),
       teams: writable ? ticket_groups.map { |group| { id: group.id.to_s, name: group.name } } : [],
       states: ticket_states, upload_constraints: ticket_upload_constraints,

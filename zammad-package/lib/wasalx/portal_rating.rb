@@ -258,7 +258,8 @@ module Wasalx
         end
         lock!('portal-rating-settings')
         raise Conflict unless @input['expected_version'] == self.class.settings.fetch(:version)
-        raise ArgumentError unless Group.where(id: attributes[:team_ids], active: true).count == attributes[:team_ids].length
+        # A team archived after it was chosen must not block later changes.
+        raise ArgumentError unless Group.where(id: attributes[:team_ids]).count == attributes[:team_ids].length
 
         row = WasalxRatingSetting.find_or_initialize_by(name: 'default')
         row.assign_attributes(attributes.merge(version: @input['expected_version'].to_i + 1, updated_by_id: @actor.id))
