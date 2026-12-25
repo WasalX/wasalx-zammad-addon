@@ -17,7 +17,7 @@ module ActiveRecord
 end
 module ActionController
   class Base
-    Helpers = Struct.new(:unused) { def strip_tags(value) = value.gsub(/<[^>]*>/, '') }
+    Helpers = Struct.new(:unused) { def strip_tags(value) = value.scan(/<[^>]*>|([^<]+)/).join }
     def self.helpers = Helpers.new
   end
 end
