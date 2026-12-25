@@ -10,6 +10,7 @@ Zammad::Application.routes.draw do
   post '/api/v1/wasalx/portal-workspace/upload', to: 'api/v1/wasalx_portal_workspace#upload'
   post '/api/v1/wasalx/portal-workspace', to: 'api/v1/wasalx_portal_workspace#create'
   post '/api/v1/wasalx/routing/configuration', to: 'api/v1/wasalx_routing_configurations#create'
+  post '/api/v1/wasalx/workspace/settings', to: 'api/v1/wasalx_workspace_settings#create'
   get '/api/v1/wasalx/owners/:user_id/availability', to: 'api/v1/wasalx#owner_availability'
   get '/api/v1/wasalx/tickets/:ticket_id/panel', to: 'api/v1/wasalx#panel'
   get '/api/v1/wasalx/tickets/:ticket_id/templates', to: 'api/v1/wasalx#ticket_templates'
