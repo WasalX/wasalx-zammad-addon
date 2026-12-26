@@ -130,6 +130,9 @@ class Group < Record; end
 class WasalxMembership < Record; end
 class WasalxRatingSetting < Record; end
 class WasalxAdminOperation < Record; end
+class WasalxAvailability < Record
+  def self.away_ids(ids) = where(user_id: ids, available: false).pluck(:user_id)
+end
 
 class WasalxRatingRequest < Record
   def self.create!(**values)
@@ -201,6 +204,7 @@ end
 
 require_relative '../zammad-package/lib/wasalx/portal_reports'
 require_relative '../zammad-package/lib/wasalx/portal_rating'
+require_relative '../zammad-package/lib/wasalx/portal_availability'
 
 module PortalFixture
   OPERATION = '10000000-0000-4000-8000-000000000009'
@@ -296,6 +300,8 @@ class PortalReportsContract < Minitest::Test
       REPORTS::CLOSED_DAYS => [{ 'day' => '2026-12-01', 'closed' => 1 }],
       REPORTS::CLOSED_AGENTS => [{ 'user_id' => 7, 'closed' => 1 }],
       REPORTS::CLOSE_TIME => [{ 'close' => nil }],
+      REPORTS::FIRST_REPLY_TARGETS => [{ 'replies' => 2, 'within' => 1 }],
+      REPORTS::TOP_TAGS => [{ 'name' => 'Prices', 'conversations' => 2 }, { 'name' => 'Billing', 'conversations' => 1 }],
       REPORTS::AGENT_REPLIES => [{ 'user_id' => 7, 'replies' => 4 }, { 'user_id' => 99, 'replies' => 9 }],
       REPORTS::RATINGS => [{ 'total' => 1, 'user_id' => nil, 'average' => '4.5', 'answers' => 2 },
                            { 'total' => 0, 'user_id' => 7, 'average' => '5.0', 'answers' => 1 },
@@ -303,12 +309,34 @@ class PortalReportsContract < Minitest::Test
     }
     result = report
     assert_equal({ conversations: 3, answered: 2, closed: 1, first_reply_median_seconds: 450,
-                   close_median_seconds: nil, rating_average: 4.5, rating_count: 2 }, result.fetch(:totals))
+                   first_replies_with_target: 2, first_replies_within_target: 1, close_median_seconds: nil, rating_average: 4.5, rating_count: 2 }, result.fetch(:totals))
     assert_equal [{ date: '2026-12-01', received: 0, answered: 0, closed: 1 },
                   { date: '2026-12-02', received: 3, answered: 2, closed: 0 }], result.fetch(:by_day)
     assert_equal [{ id: '1', name: 'Support', conversations: 3, first_reply_median_seconds: 450, closed: 0 },
                   { id: '2', name: 'Billing', conversations: 0, first_reply_median_seconds: nil, closed: 1 }], result.fetch(:by_team)
     assert_equal [{ id: '7', name: 'Amal Rahman', replies: 4, closed: 1, rating_average: 5.0 }], result.fetch(:by_agent)
+    assert_equal [{ name: 'Prices', conversations: 2 }, { name: 'Billing', conversations: 1 }], result.fetch(:top_tags)
+  end
+
+  def test_within_target_counts_only_first_replies_that_had_a_native_target
+    assert_equal [0, 0], report.fetch(:totals).values_at(:first_replies_with_target, :first_replies_within_target)
+    sql = REPORTS::FIRST_REPLY_TARGETS
+    assert_includes sql, 'first_response_diff_in_min IS NOT NULL'
+    assert_includes sql, 'first_response_diff_in_min >= 0'
+    assert_match(/first_response_at\s+BETWEEN/, sql)
+    ActiveRecord::Base.queries.clear
+    ActiveRecord::Base.results = { REPORTS::ANSWERED_TODAY => [{ 'answered' => 0 }] }
+    call(REPORTS, 'WAITING_SUMMARY')
+    refute(ActiveRecord::Base.queries.grep(Array).any? { |query| [sql, REPORTS::TOP_TAGS].include?(query.first) },
+           'the polled summary runs no report aggregate')
+  end
+
+  def test_tags_are_ticket_tags_of_conversations_received_in_the_period
+    sql = REPORTS::TOP_TAGS
+    assert_includes sql, REPORTS::MESSAGES
+    assert_includes sql, "object.name = 'Ticket'"
+    assert_includes sql, "sender.name = 'Customer'"
+    assert_match(/LIMIT 5\s*\z/, sql)
   end
 
   def test_access_is_checked_again_and_a_slow_report_is_unavailable
@@ -332,6 +360,39 @@ class PortalReportsContract < Minitest::Test
     assert_equal [{ id: '1', kind: 'private', ticket_number: '10386', name: 'Huda Nasser',
                     waiting_since: '2026-12-24T09:00:00.000Z', team: 'Support', owner: nil }], result.fetch(:longest)
     assert_raises(ArgumentError) { call(REPORTS, 'WAITING_SUMMARY', { 'team_id' => '3' }) }
+  end
+
+  def test_people_now_are_only_for_those_who_oversee_others
+    User.create!(fullname: 'Layla Ahmed', active: true).id = 8
+    WasalxAvailability.create!(user_id: 8, available: false)
+    ActiveRecord::Base.results = {
+      REPORTS::ANSWERED_TODAY => [{ 'answered' => 0 }],
+      REPORTS::PEOPLE => [{ 'user_id' => 7, 'open' => 5, 'total' => 31 }, { 'user_id' => 8, 'open' => 0, 'total' => 31 },
+                          { 'user_id' => 99, 'open' => 0, 'total' => 31 }]
+    }
+    %w[agent auditor].each do |role|
+      @role.portal_role = role
+      refute call(REPORTS, 'WAITING_SUMMARY').key?(:people), role
+    end
+    refute(ActiveRecord::Base.queries.grep(Array).any? { |sql, _| sql == REPORTS::PEOPLE })
+    %w[supervisor tenant_admin tenant_owner].each do |role|
+      @role.portal_role = role
+      result = call(REPORTS, 'WAITING_SUMMARY')
+      assert_equal [{ id: '7', name: 'Amal Rahman', available: true, open: 5 },
+                    { id: '8', name: 'Layla Ahmed', available: false, open: 0 }], result.fetch(:people)
+      assert_equal 31, result.fetch(:people_total)
+    end
+    asked = ActiveRecord::Base.queries.grep(Array).select { |sql, _| sql == REPORTS::PEOPLE }.map(&:last)
+    assert(asked.all? { |bind| bind[:group_ids] == [1, 2] && bind[:machine_ids].include?(1) })
+  end
+
+  def test_people_now_are_bounded_active_people_who_can_own_a_conversation
+    sql = REPORTS::PEOPLE
+    assert_equal 3, sql.scan('group_id IN (:group_ids)').length
+    assert_equal 2, sql.scan(".access = 'full'").length
+    ['person.active', 'role.active', 'person.id NOT IN (:machine_ids)', "LIMIT #{REPORTS::MAXIMUM_PEOPLE}"].each do |rule|
+      assert_includes sql, rule
+    end
   end
 end
 

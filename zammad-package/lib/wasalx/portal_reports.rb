@@ -11,6 +11,8 @@ module Wasalx
     ROLES = %w[tenant_owner tenant_admin supervisor].freeze
     MAXIMUM_DAYS = 92
     MAXIMUM_AGENTS = 200
+    MAXIMUM_PEOPLE = 20
+    MAXIMUM_TAGS = 5
 
     # A native update keeps the first unanswered customer message in last_contact_customer_at.
     WAITING = <<~SQL.squeeze(' ').freeze
@@ -54,6 +56,27 @@ module Wasalx
     ANSWERED_TODAY = <<~SQL.freeze
       SELECT COUNT(DISTINCT article.ticket_id) AS answered #{MESSAGES}
         AND sender.name = 'Agent' AND article.created_at #{PERIOD}
+    SQL
+
+    # The people who can own a conversation of these teams, those with the most open ones first.
+    PEOPLE = <<~SQL.freeze
+      WITH staff AS (
+        SELECT direct.user_id FROM groups_users direct WHERE direct.group_id IN (:group_ids) AND direct.access = 'full'
+        UNION
+        SELECT holder.user_id FROM roles_groups shared
+        JOIN roles role ON role.id = shared.role_id AND role.active
+        JOIN roles_users holder ON holder.role_id = role.id
+        WHERE shared.group_id IN (:group_ids) AND shared.access = 'full'
+      ), owned AS (
+        SELECT tickets.owner_id, COUNT(*) AS open FROM tickets #{STATES}
+        WHERE tickets.group_id IN (:group_ids) AND state_type.name NOT IN ('closed', 'merged', 'removed')
+        GROUP BY tickets.owner_id
+      )
+      SELECT person.id AS user_id, COALESCE(owned.open, 0) AS open, COUNT(*) OVER () AS total
+      FROM staff JOIN users person ON person.id = staff.user_id AND person.active
+      LEFT JOIN owned ON owned.owner_id = person.id
+      WHERE person.id NOT IN (:machine_ids)
+      ORDER BY COALESCE(owned.open, 0) DESC, person.firstname, person.lastname, person.id LIMIT #{MAXIMUM_PEOPLE}
     SQL
 
     # One reply time for each conversation: its first customer message in the period
@@ -107,6 +130,24 @@ module Wasalx
       SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM tickets.close_at - tickets.created_at)) AS close
       FROM tickets #{STATES}
       WHERE tickets.group_id IN (:group_ids) AND state_type.name NOT IN ('merged', 'removed') AND tickets.close_at #{PERIOD}
+    SQL
+    # Zammad compares the first answer with the reply target in working minutes and keeps the
+    # difference; it stays empty where no target applied. Like close_at it knows only the first
+    # case, so later cases of a WhatsApp chat are not counted at all instead of being guessed.
+    FIRST_REPLY_TARGETS = <<~SQL.freeze
+      SELECT COUNT(*) AS replies, COUNT(*) FILTER (WHERE tickets.first_response_diff_in_min >= 0) AS within
+      FROM tickets #{STATES}
+      WHERE tickets.group_id IN (:group_ids) AND state_type.name NOT IN ('merged', 'removed')
+        AND tickets.first_response_diff_in_min IS NOT NULL AND tickets.first_response_at #{PERIOD}
+    SQL
+    # The tags that the conversations with a customer message in the period carry now.
+    TOP_TAGS = <<~SQL.freeze
+      SELECT item.name, COUNT(*) AS conversations
+      FROM (SELECT DISTINCT article.ticket_id #{MESSAGES} AND sender.name = 'Customer' AND article.created_at #{PERIOD}) received
+      JOIN tags ON tags.o_id = received.ticket_id
+      JOIN tag_objects object ON object.id = tags.tag_object_id AND object.name = 'Ticket'
+      JOIN tag_items item ON item.id = tags.tag_item_id
+      GROUP BY item.id, item.name ORDER BY COUNT(*) DESC, item.name LIMIT #{MAXIMUM_TAGS}
     SQL
     # Imported phone replies and bot output carry an origin and have no agent.
     AGENT_REPLIES = <<~SQL.freeze
@@ -179,7 +220,17 @@ module Wasalx
       { teams: teams, longest: longest,
         totals: %i[waiting open unassigned].to_h { |key| [key, teams.sum { |team| team[key] }] }
                                            .merge(answered_today: rows(ANSWERED_TODAY, from_day: today, to_day: today)
-                                             .first['answered'].to_i) }
+                                             .first['answered'].to_i),
+        **(reader? ? people : {}) }
+    end
+
+    # Only for those who oversee others.
+    def people
+      staff = rows(PEOPLE, machine_ids: machine_ids)
+      users = User.where(id: staff.map { |row| row['user_id'].to_i }).to_a
+      known = PortalAvailability.owners(users).to_h { |person| [person[:id], person] }
+      { people: staff.filter_map { |row| known[row['user_id'].to_s]&.merge(open: row['open'].to_i) },
+        people_total: staff.first ? staff.first['total'].to_i : 0 }
     end
 
     def longest
@@ -206,9 +257,13 @@ module Wasalx
       type&.name == 'email' ? 'email' : 'other'
     end
 
-    def report
+    def reader?
       membership = WasalxMembership.find_by(portal_user_id: @envelope.fetch('actor').fetch('user_id'))
-      raise Exceptions::Forbidden unless membership && ROLES.include?(membership.portal_role)
+      membership && ROLES.include?(membership.portal_role)
+    end
+
+    def report
+      raise Exceptions::Forbidden unless reader?
       raise ArgumentError unless (@input.keys - %w[from to team_id]).empty?
 
       from = date!('from')
@@ -239,9 +294,11 @@ module Wasalx
       ratings = rows(RATINGS, **period)
       rating = ratings.find { |row| row['total'].to_i == 1 } || {}
       total = conversations.fetch(nil, {})
+      targets = rows(FIRST_REPLY_TARGETS, **period).first || {}
       { timezone: zone,
         totals: { conversations: total['conversations'].to_i, answered: total['answered'].to_i, closed: closed.values.sum,
                   first_reply_median_seconds: seconds(total['first_reply']),
+                  first_replies_with_target: targets['replies'].to_i, first_replies_within_target: targets['within'].to_i,
                   close_median_seconds: seconds(rows(CLOSE_TIME, **period).first['close']),
                   rating_average: average(rating['average']), rating_count: rating['answers'].to_i },
         by_day: days(from, to, period),
@@ -253,7 +310,8 @@ module Wasalx
             first_reply_median_seconds: seconds(row['first_reply']), closed: closed.fetch(group.id, 0) }
         end,
         by_agent: agents(ratings, rows(AGENT_REPLIES, **machines, **period), rows(CLOSED_AGENTS, **machines, **period),
-                         machines[:machine_ids]) }
+                         machines[:machine_ids]),
+        top_tags: rows(TOP_TAGS, **period).map { |row| { name: row['name'], conversations: row['conversations'].to_i } } }
     end
 
     def days(from, to, period)
