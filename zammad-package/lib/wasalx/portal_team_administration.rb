@@ -9,6 +9,13 @@ module Wasalx
     ACCESS = %w[read create change overview].freeze
     WRITES = %w[TEAM_CREATE TEAM_SAVE TEAM_GRANT_SAVE].freeze
 
+    def self.saved_map(user)
+      # Native group_ids_access_map is direct-only, but hides inactive groups; keep their saved grants too.
+      UserGroup.where(user_id: user.id).order(:group_id, :access).pluck(:group_id, :access).each_with_object({}) do |(id, access), result|
+        (result[id.to_s] ||= []) << access
+      end
+    end
+
     def initialize(actor:, envelope:, authorizer:)
       @actor, @envelope = actor, envelope
       @input = envelope.fetch('input')
@@ -26,7 +33,9 @@ module Wasalx
         scope = Group.reorder(id: :asc)
         scope = scope.where('id > ?', id!(@input['before'])) if @input['before']
         rows = scope.limit(limit + 1).to_a
-        { items: rows.first(limit).map { |group| summary(group) }, next_cursor: rows.length > limit ? rows[limit - 1].id.to_s : nil }
+        { items: rows.first(limit).map { |group| summary(group) }, next_cursor: rows.length > limit ? rows[limit - 1].id.to_s : nil,
+          # An invitation may name teams: this version gives them once the person joins.
+          invited_teams: true }
       when 'TEAM_SHOW'
         keys!(%w[team_id members_after])
         detail(Group.find(id!(@input['team_id'])))
@@ -89,17 +98,10 @@ module Wasalx
       digest_version([group.id, group.name, group.note, group.active, group.updated_at.utc.iso8601(6)])
     end
 
-    def saved_map(user)
-      # Native group_ids_access_map is direct-only, but hides inactive groups; keep their saved grants too.
-      UserGroup.where(user_id: user.id).order(:group_id, :access).pluck(:group_id, :access).each_with_object({}) do |(id, access), result|
-        (result[id.to_s] ||= []) << access
-      end
-    end
-
     def member_version(user, group)
       roles = user.role_ids.sort
       inherited = RoleGroup.where(group_id: group.id, role_id: roles).order(:role_id, :access).pluck(:role_id, :access)
-      digest_version([version(group), user.id, user.active, roles, saved_map(user), inherited])
+      digest_version([version(group), user.id, user.active, roles, self.class.saved_map(user), inherited])
     end
 
     def digest_version(value)
@@ -161,7 +163,7 @@ module Wasalx
           raise Exceptions::Forbidden unless user.active && row.portal_role != 'auditor' && !ServiceIdentity.automation?(user) && MembershipProjection.native_access_matches?(user, row.portal_role, row.member_state)
           access = @input['access']
           raise ArgumentError unless access.is_a?(Array) && access.uniq == access && (access == ['full'] || (access - ACCESS).empty?)
-          map = saved_map(user)
+          map = self.class.saved_map(user)
           access.empty? ? map.delete(group.id.to_s) : map[group.id.to_s] = access
           # Preserve unrelated direct grants and all role-inherited access.
           assignments = { 'group_ids' => map }

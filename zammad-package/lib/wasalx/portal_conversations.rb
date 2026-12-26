@@ -23,7 +23,7 @@ module Wasalx
     DIRECT = "(COALESCE(tickets.wasalx_bot_conversation, '') = 'true' OR COALESCE(tickets.wasalx_bot_state, '') <> '')".freeze
     GROUP_REFERENCE = "(COALESCE(tickets.wasalx_connection_id, '') || ' ' || COALESCE(tickets.wasalx_group_id, ''))".freeze
     LAST_AT = 'COALESCE(last_message.created_at, tickets.created_at)'.freeze
-    LAST_AT_TEXT = "to_char(#{LAST_AT}, 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')".freeze
+    WAITING_SINCE = 'first_unanswered.created_at'.freeze
 
     def initialize(actor:, input: {})
       @actor = actor
@@ -125,27 +125,37 @@ module Wasalx
       return nil unless @input['cursor']
       @cursor ||= begin
         raise ArgumentError unless @input['cursor'].is_a?(String) && @input['cursor'].length <= 200
-        at, source, id = JSON.parse(Base64.urlsafe_decode64(@input['cursor']))
+        values = JSON.parse(Base64.urlsafe_decode64(@input['cursor']))
+        order = values.first == 'waiting' ? values.shift : nil
+        raise ArgumentError if order && @input['view'] != 'waiting'
+        at, source, id = values
         valid = at.is_a?(String) && STAMP.match?(at) && id.is_a?(String) &&
           (source == 'ticket' ? id.match?(/\A[1-9][0-9]{0,15}\z/) : source == 'group' && PortalDelegation::UUID.match?(id))
         raise ArgumentError unless valid
         Time.iso8601(at)
-        { at: at, source: source, id: id }
+        { at: at, source: source, id: id, order: order }
       rescue JSON::ParserError, TypeError, NoMethodError
         raise ArgumentError
       end
     end
 
     def encode_cursor(row)
-      Base64.urlsafe_encode64(JSON.generate([row[:at], row[:source], row[:id]]), padding: false)
+      Base64.urlsafe_encode64(JSON.generate([*('waiting' if longest_wait?), row[:at], row[:source], row[:id]]), padding: false)
+    end
+
+    # The waiting view starts with the longest wait; every other list starts with the last message.
+    # A cursor continues the order of its first page, also one from before this order existed.
+    def longest_wait?
+      return false if closed_view? || @input['view'] != 'waiting' || @wait_order_unknown
+      cursor.nil? || cursor[:order] == 'waiting'
     end
 
     # At one instant cases come before group chats, so both sources share one order.
     def merge(tickets, groups)
       rows = tickets.map { |id, at| { source: 'ticket', id: id.to_s, at: at, value: id } } +
-        groups.map { |group| { source: 'group', id: group.fetch('id'), at: group.fetch('last_at'), value: group } }
+        groups.map { |group| { source: 'group', id: group.fetch('id'), at: group.fetch(longest_wait? ? 'waiting_since' : 'last_at'), value: group } }
       rows.each_with_index.sort do |(left, left_index), (right, right_index)|
-        order = right[:at] <=> left[:at]
+        order = longest_wait? ? left[:at] <=> right[:at] : right[:at] <=> left[:at]
         order = right[:source] <=> left[:source] if order.zero?
         order.zero? ? left_index <=> right_index : order
       end.map(&:first)
@@ -160,8 +170,18 @@ module Wasalx
       request[:query] = query if query
       request[:owned] = owned_group_references if matching
       request[:before] = { at: cursor[:at], id: cursor[:source] == 'group' ? cursor[:id] : nil } if cursor
-      page = group_workspace.conversations(request)
+      request[:order] = 'LONGEST_WAIT' if longest_wait? && matching
+      page = ordered_groups(group_workspace, request)
       closed_view? ? page.merge('items' => []) : page
+    end
+
+    # A control API from before this order refuses it. Then the whole list, with its cases, keeps the last-message order.
+    def ordered_groups(group_workspace, request)
+      group_workspace.conversations(request)
+    rescue Client::PermanentRequestFailed => e
+      raise unless e.http_status == 400 && request.key?(:order) && cursor.nil?
+      @wait_order_unknown = true
+      group_workspace.conversations(request.except(:order))
     end
 
     # A group chat is "mine" also while I own one of its open cases.
@@ -226,17 +246,19 @@ module Wasalx
     def ticket_page
       return [] if closed_view? && @input['view'] == 'waiting'
       scope = view(filtered(closed: closed_view?), @input['view'])
+      scope = scope.joins(first_unanswered_sql) if longest_wait?
+      key, after, direction = longest_wait? ? [WAITING_SINCE, '>', 'ASC'] : [LAST_AT, '<', 'DESC']
       if cursor
         at = cursor[:at].delete_suffix('Z')
         scope = if cursor[:source] == 'ticket'
-                  scope.where("(#{LAST_AT}, tickets.id) < (?::timestamp, ?)", at, cursor[:id].to_i)
+                  scope.where("(#{key}, tickets.id) #{after} (?::timestamp, ?)", at, cursor[:id].to_i)
                 else
-                  scope.where("#{LAST_AT} < ?::timestamp", at)
+                  scope.where("#{key} #{after} ?::timestamp", at)
                 end
       end
       limit_next_query!
-      scope.order(Arel.sql("#{LAST_AT} DESC, tickets.id DESC")).limit(limit + 1)
-        .pluck(Arel.sql('tickets.id'), Arel.sql(LAST_AT_TEXT))
+      scope.order(Arel.sql("#{key} #{direction}, tickets.id #{direction}")).limit(limit + 1)
+        .pluck(Arel.sql('tickets.id'), Arel.sql("to_char(#{key}, 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"))
     end
 
     # Open conversations that match the filters, whichever view or page is selected.
@@ -255,6 +277,19 @@ module Wasalx
           WHERE article.ticket_id = tickets.id AND NOT article.internal
             AND article.sender_id IN (#{sender_id('Customer')}, #{sender_id('Agent')})
           ORDER BY article.id DESC LIMIT 1) last_message ON true
+      SQL
+    end
+
+    # The same start of the wait as `waiting`. Only tickets that wait reach it, and both reads
+    # stop at the last staff message, so a long history costs nothing.
+    def first_unanswered_sql
+      <<~SQL.squish
+        JOIN LATERAL (SELECT MIN(article.created_at) AS created_at FROM ticket_articles article
+          WHERE article.ticket_id = tickets.id AND NOT article.internal AND article.sender_id = #{sender_id('Customer')}
+            AND article.id <= last_message.id
+            AND article.id > COALESCE((SELECT answer.id FROM ticket_articles answer
+              WHERE answer.ticket_id = tickets.id AND NOT answer.internal AND answer.sender_id = #{sender_id('Agent')}
+              ORDER BY answer.id DESC LIMIT 1), 0)) first_unanswered ON true
       SQL
     end
 
@@ -309,8 +344,13 @@ module Wasalx
         preview: preview, last_sender: group['last_sender'], last_at: group.fetch('last_at'),
         waiting_since: group['waiting_since'], unread: group.fetch('unread_count'), state: nil, closed: false,
         team: teams[group['team_id']], team_id: teams.key?(group['team_id']) ? group['team_id'] : nil, owner: nil, owner_id: nil,
-        mine: group.fetch('mine'), bot: false, tags: [], connection_id: group.fetch('connection_id'),
+        mine: group.fetch('mine'), bot: false, tags: group_tags(group['tags']), connection_id: group.fetch('connection_id'),
         connection_name: group.fetch('connection_name'), delivery_failed: group.fetch('delivery_failed') }
+    end
+
+    # Older control APIs send no group tags.
+    def group_tags(value)
+      Array(value).select { |tag| tag.is_a?(String) && tag.length.between?(1, 250) }.first(50)
     end
 
     # The control API returns only teams that the actor can read.

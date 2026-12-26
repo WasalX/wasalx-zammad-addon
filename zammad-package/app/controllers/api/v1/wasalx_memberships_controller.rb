@@ -17,7 +17,8 @@ class Api::V1::WasalxMembershipsController < ApplicationController
     raise Exceptions::Forbidden, 'Not authorized' unless signature.match?(/\A[a-f0-9]{64}\z/) && ActiveSupport::SecurityUtils.secure_compare(signature, expected)
 
     payload = JSON.parse(body)
-    render json: Wasalx::MembershipProjection.call(payload, service_user: current_user)
+    handler = payload.is_a?(Hash) && payload['action'] == Wasalx::InvitedTeams::ACTION ? Wasalx::InvitedTeams : Wasalx::MembershipProjection
+    render json: handler.call(payload, service_user: current_user)
   rescue JSON::ParserError, ArgumentError
     render json: { error: 'Invalid workspace identity request' }, status: :bad_request
   end
