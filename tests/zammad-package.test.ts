@@ -1475,6 +1475,7 @@ test('portal email admission requires the exact active native mailbox', () => {
 for (const file of [
   'portal-groups-contract.rb',
   'portal-conversations-contract.rb',
+  'portal-search-contract.rb',
   'portal-hours-contract.rb',
   'portal-target-alerts-contract.rb',
   'invited-teams-contract.rb',
@@ -1532,6 +1533,7 @@ test('portal package includes complete administration, group and upload runtime 
     'app/models/wasalx/mailbox_verification_smtp.rb',
     'lib/wasalx/portal_groups.rb',
     'lib/wasalx/portal_conversations.rb',
+    'lib/wasalx/portal_search.rb',
     'lib/wasalx/portal_start_conversation.rb',
     'lib/wasalx/group_workspace.rb',
     'lib/wasalx/portal_workspace_uploads.rb',

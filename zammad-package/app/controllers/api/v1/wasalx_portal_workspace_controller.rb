@@ -6,6 +6,7 @@ require_relative '../../../../lib/wasalx/portal_workspace_uploads'
 require 'cgi'
 require_relative '../../../../lib/wasalx/portal_groups'
 require_relative '../../../../lib/wasalx/portal_conversations'
+require_relative '../../../../lib/wasalx/portal_search'
 require_relative '../../../../lib/wasalx/portal_team_administration'
 require_relative '../../../../lib/wasalx/portal_mailbox_administration'
 require_relative '../../../../lib/wasalx/portal_hours'
@@ -70,6 +71,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
       when 'CHECK' then keys!([]); { allowed: true }
       when 'LIST' then list
       when 'CONVERSATION_LIST' then conversations.list(group_workspace)
+      when 'SEARCH' then Wasalx::PortalSearch.new(actor: @actor, input: @input).call(group_workspace)
       when 'SHOW' then show
       when 'ARTICLES' then articles
       when 'ARTICLE_CONTENT' then article_content
