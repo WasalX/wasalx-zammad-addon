@@ -82,7 +82,8 @@ jobs:
           for input in infra/docker/full/zammad/{install-package,verify-package}.rb \
             tests/fixtures/native-session-state-contract.rb; do
             mkdir -p "$(dirname "$input")"
-            curl --max-time 15 -fsS -o "$input" "$platform/$input"
+            curl --retry 3 --retry-max-time 60 --connect-timeout 5 --max-time 15 --remove-on-error -fsS \
+              -o "$input" "$platform/$input"
           done
 
       - name: Fetch pinned upstream Zammad transport sources
@@ -91,7 +92,8 @@ jobs:
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           for file in lib/sessions/event/base.rb lib/websocket_server.rb; do
             mkdir -p "$RUNNER_TEMP/native/$(dirname "$file")"
-            curl --max-time 15 -fsS "https://raw.githubusercontent.com/zammad/zammad/$revision/$file" -o "$RUNNER_TEMP/native/$file"
+            curl --retry 3 --retry-max-time 60 --connect-timeout 5 --max-time 15 --remove-on-error -fsS \
+              "https://raw.githubusercontent.com/zammad/zammad/$revision/$file" -o "$RUNNER_TEMP/native/$file"
           done
 
       - name: Run package and Ruby contract tests
