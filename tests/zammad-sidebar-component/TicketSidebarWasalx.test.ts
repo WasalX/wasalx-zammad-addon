@@ -727,7 +727,7 @@ describe('TicketSidebarWasalx mounted agent interactions', () => {
     finish(response({}, 503) as Response)
     await settle()
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
-    expect(wrapper.get('[data-test-id="wasalx-ticket-panel"]').exists()).toBe(
+    expect(wrapper.find('[data-test-id="wasalx-ticket-panel"]').exists()).toBe(
       true,
     )
   })

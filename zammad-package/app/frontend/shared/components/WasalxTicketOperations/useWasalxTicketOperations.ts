@@ -127,11 +127,16 @@ export function useWasalxTicketOperations(
       failures = quietTicks = 0
       visibility.show()
       if (opened && value.read_signal_available === true) {
-        const csrfToken = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
+        const csrfToken = document.querySelector<HTMLMetaElement>(
+          'meta[name="csrf-token"]',
+        )?.content
         void fetch(`/api/v1/wasalx/tickets/${value.ticket.id}/read-signal`, {
           method: 'POST',
           credentials: 'same-origin',
-          headers: { Accept: 'application/json', ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}) },
+          headers: {
+            Accept: 'application/json',
+            ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
+          },
         }).catch(() => undefined)
       }
     } catch (error) {
