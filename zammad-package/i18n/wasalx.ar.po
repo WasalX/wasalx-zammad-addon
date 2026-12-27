@@ -15,6 +15,9 @@ msgstr "تعذّر على WasalX تسجيل حالة هذه التذكرة بع�
 msgid "wasalx.email_routing.terminal_failure_note"
 msgstr "تعذّر على WasalX تطبيق قرار توجيه البريد الإلكتروني. راجع إعدادات التوجيه، ثم أعد المحاولة من إجراء WasalX."
 
+msgid "wasalx.portal.attachment_only_body"
+msgstr "مرفق"
+
 msgid "Action required"
 msgstr "يلزم اتخاذ إجراء"
 
@@ -26,9 +29,6 @@ msgstr "الكل"
 
 msgid "All Accessible"
 msgstr "كل المجموعات المتاحة"
-
-msgid "Attachment"
-msgstr "مرفق"
 
 msgid "Attachment could not be removed. Try again."
 msgstr "تعذّرت إزالة المرفق. حاول مرة أخرى."
