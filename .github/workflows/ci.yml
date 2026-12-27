@@ -56,7 +56,9 @@ jobs:
           fi
 
       - name: Check source copyright headers
-        run: node scripts/check-copyright-headers.mjs
+        run: |
+          node --test tests/check-copyright-headers.test.mjs
+          node scripts/check-copyright-headers.mjs
 
       - name: Build add-on package
         run: pnpm run zammad:package
