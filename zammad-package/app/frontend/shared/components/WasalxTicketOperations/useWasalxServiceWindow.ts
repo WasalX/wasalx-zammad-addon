@@ -10,9 +10,13 @@ const MINUTE_MS = 60 * 1000
 
 // The one place that turns the platform's UTC expiry into the agent-facing
 // window state. A missing or unreadable expiry is unknown and never blocks.
-export function useWasalxServiceWindow(expiresAt: () => string | null | undefined) {
+export function useWasalxServiceWindow(
+  expiresAt: () => string | null | undefined,
+) {
   const now = ref(Date.now())
-  const timer = window.setInterval(() => { now.value = Date.now() }, 30_000)
+  const timer = window.setInterval(() => {
+    now.value = Date.now()
+  }, 30_000)
   onBeforeUnmount(() => window.clearInterval(timer))
 
   const expiry = computed(() => {
@@ -28,15 +32,19 @@ export function useWasalxServiceWindow(expiresAt: () => string | null | undefine
   })
   const text = computed(() => {
     if (expiry.value === null) return ''
-    if (state.value === 'closed') return i18n.t('Window closed: send an approved template')
+    if (state.value === 'closed')
+      return i18n.t('Window closed: send an approved template')
     const locale = document.documentElement.lang || undefined
     const left = expiry.value - now.value
     const relative = new Intl.RelativeTimeFormat(locale, { numeric: 'always' })
-    const remaining = left >= HOUR_MS
-      ? relative.format(Math.floor(left / HOUR_MS), 'hour')
-      : relative.format(Math.max(1, Math.ceil(left / MINUTE_MS)), 'minute')
+    const remaining =
+      left >= HOUR_MS
+        ? relative.format(Math.floor(left / HOUR_MS), 'hour')
+        : relative.format(Math.max(1, Math.ceil(left / MINUTE_MS)), 'minute')
     // Same wording as the Groups view; the browser time zone is the agent's.
-    const time = new Intl.DateTimeFormat(locale, { timeStyle: 'short' }).format(expiry.value)
+    const time = new Intl.DateTimeFormat(locale, { timeStyle: 'short' }).format(
+      expiry.value,
+    )
     return `${i18n.t('Send window expires')} ${time} (${remaining})`
   })
 

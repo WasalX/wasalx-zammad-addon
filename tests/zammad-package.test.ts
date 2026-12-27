@@ -657,7 +657,7 @@ test('package preview uses native ticket authorization, shared target validation
     value,
     'app/frontend/shared/entities/ticket-article/action/wasalxReplyPreview.ts',
   )
-  assert.match(helper, /has_attachments: Array\.isArray/u)
+  assert.match(helper, /has_attachments:\s+Array\.isArray/u)
   assert.match(helper, /credentials: 'same-origin'/u)
   assert.match(helper, /X-CSRF-Token/u)
   const plugin = content(
