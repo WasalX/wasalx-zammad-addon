@@ -1,0 +1,8 @@
+node_modules/
+
+# Test contracts fetched from the pinned platform commit (see DELIVERY.md, Source checks).
+/infra/docker/full/zammad/install-package.rb
+/infra/docker/full/zammad/verify-package.rb
+/tests/fixtures/native-session-state-contract.rb
+
+# Do not ignore build/zammad: CI fails on unexpected files there.

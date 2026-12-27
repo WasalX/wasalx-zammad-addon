@@ -1,3 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026 WasalX -->
-<template><main><slot /></main></template>
+<template>
+  <main><slot /></main>
+</template>
