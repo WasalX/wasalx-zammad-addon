@@ -4222,7 +4222,7 @@ describe('WhatsApp Groups workspace', () => {
       ),
     )
     expect(source).toMatch(
-      /<p v-if="loadingTickets && !tickets\.length"[^>]*role="status"/u,
+      /<p\s+v-if="loadingTickets && !tickets\.length"[^>]*role="status"/u,
     )
     expect(source).toMatch(/container: wasalx-groups \/ inline-size/u)
     expect(source).toMatch(
