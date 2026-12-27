@@ -23,6 +23,7 @@ require_relative '../../../../lib/wasalx/portal_saved_replies'
 require_relative '../../../../lib/wasalx/portal_reports'
 require_relative '../../../../lib/wasalx/portal_rating'
 require_relative '../../../../lib/wasalx/ticket_states'
+require_relative '../../../../lib/wasalx/addon_message'
 
 class Api::V1::WasalxPortalWorkspaceController < ApplicationController
   include Wasalx::PortalGroups
@@ -38,6 +39,8 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
   OWNER_LIMIT = 1000
   class ArticleWriter
     include CreatesTicketArticles
+    ATTACHMENT_LABEL_KEY = 'wasalx.portal.attachment_only_body'
+    DEFAULT_ATTACHMENT_LABEL = 'Attachment'
     attr_reader :current_user
     def initialize(actor)
       @current_user = actor
@@ -45,7 +48,19 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     def self.body_with_attachment_label(body, has_attachments:)
       return body unless has_attachments && body.blank?
 
-      Translation.translate(Setting.get('locale_default'), 'Attachment')
+      # Zammad's system locale_default defaults to English (en-us) until an admin changes it.
+      locale = Setting.get('locale_default').to_s.strip
+      locale = 'en-us' if locale.empty?
+      translated = Translation.translate(locale, ATTACHMENT_LABEL_KEY).to_s.strip
+      return translated unless translated.empty? || translated == ATTACHMENT_LABEL_KEY
+
+      fallback = Wasalx::AddonMessage.lookup(ATTACHMENT_LABEL_KEY, locale: locale).to_s.strip
+      if (fallback.empty? || fallback == ATTACHMENT_LABEL_KEY) && locale != 'en-us'
+        fallback = Wasalx::AddonMessage.lookup(ATTACHMENT_LABEL_KEY, locale: 'en-us').to_s.strip
+      end
+      return fallback unless fallback.empty? || fallback == ATTACHMENT_LABEL_KEY
+
+      DEFAULT_ATTACHMENT_LABEL
     end
 
     def call(ticket, attributes)

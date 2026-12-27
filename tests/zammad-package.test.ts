@@ -484,6 +484,34 @@ test('package-owned Arabic catalog covers every WasalX frontend label missing fr
     /Translation\.sync_locale_from_po\('ar'\)/u,
   )
   assert.match(deliveryFailureMigration, /def self\.down; end/u)
+
+  const englishTranslations = singleLinePoEntries(
+    content(value, 'i18n/wasalx.en-us.po'),
+  )
+  assert.equal(
+    translations.has('Attachment'),
+    false,
+    'wasalx.ar.po must not override core Zammad Attachment',
+  )
+  assert.equal(
+    englishTranslations.has('Attachment'),
+    false,
+    'wasalx.en-us.po must not define bare Attachment',
+  )
+  assert.equal(translations.get('wasalx.portal.attachment_only_body'), 'مرفق')
+  assert.equal(
+    englishTranslations.get('wasalx.portal.attachment_only_body'),
+    'Attachment',
+  )
+  const attachmentBodyMigration = content(
+    value,
+    'db/addon/wasalx/202612270001_sync_wasalx_attachment_body_translation.rb',
+  )
+  assert.match(
+    attachmentBodyMigration,
+    /UserInfo\.with_user_id\(1\) \{ Translation\.sync_locale_from_po\('ar'\) \}/u,
+  )
+  assert.match(attachmentBodyMigration, /def self\.down; end/u)
 })
 
 test('runtime hook mirrors Zammad after-commit/job/service conventions without patching native WhatsApp', async () => {

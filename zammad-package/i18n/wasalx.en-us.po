@@ -6,7 +6,7 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-msgid "Attachment"
+msgid "wasalx.portal.attachment_only_body"
 msgstr "Attachment"
 
 msgid "wasalx.ticket_state.terminal_failure_note"

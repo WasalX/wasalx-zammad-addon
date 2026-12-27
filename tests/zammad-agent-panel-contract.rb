@@ -6,7 +6,9 @@
 require 'minitest/autorun'
 require 'minitest/mock'
 require 'digest'
+require 'json'
 require 'monitor'
+require 'time'
 
 class Hash
   def to_query; URI.encode_www_form(self); end
@@ -100,17 +102,81 @@ class ApplicationController
   end
 end
 
+unless defined?(PoParser)
+  module PoParser
+    Entry = Struct.new(:msgid, :msgstr) do
+      def translated? = !msgstr.empty?
+    end
+
+    def self.parse_file(path)
+      entries = File.read(path, encoding: 'UTF-8').scan(/^msgid (".*")\r?\nmsgstr (".*")$/).map do |id, text|
+        Entry.new(JSON.parse(id), JSON.parse(text))
+      end
+      Struct.new(:entries).new(entries)
+    end
+  end
+end
+
 class Translation
+  Row = Struct.new(:locale, :source, :target, :target_initial, :is_synchronized_from_codebase,
+                   :synchronized_from_translation_file, :updated_by_id, keyword_init: true)
+
   class << self
-    attr_accessor :synced_locales, :sync_user_id
+    attr_accessor :synced_locales, :sync_user_id, :stored_rows, :core_catalogs
 
     def sync_locale_from_po(locale)
       self.sync_user_id = UserInfo.current_user_id
       (@synced_locales ||= []) << locale
+      return unless stored_rows
+
+      merged = {}
+      (core_catalogs&.fetch(locale, {}) || {}).each do |source, translation|
+        merged[source] = [translation, locale == 'en-us' ? 'i18n/zammad.pot' : "i18n/zammad.#{locale}.po"]
+      end
+      if locale != 'en-us'
+        package_po = File.join(ROOT, "zammad-package/i18n/wasalx.#{locale}.po")
+        if File.file?(package_po)
+          PoParser.parse_file(package_po).entries.each do |entry|
+            next if entry.msgid.to_s.empty?
+
+            merged[entry.msgid.to_s] = [entry.translated? ? entry.msgstr.to_s : '', "i18n/wasalx.#{locale}.po"]
+          end
+        end
+      end
+
+      updated_sources = {}
+      merged.each do |source, (translation, file)|
+        row = stored_rows[[locale, source]]
+        if row
+          row.target = translation if row.target.eql?(row.target_initial)
+          row.is_synchronized_from_codebase = true
+          row.synchronized_from_translation_file = file
+          row.target_initial = translation
+          row.updated_by_id = 1
+        else
+          stored_rows[[locale, source]] = Row.new(
+            locale: locale, source: source, target: translation, target_initial: translation,
+            is_synchronized_from_codebase: true, synchronized_from_translation_file: file, updated_by_id: 1
+          )
+        end
+        updated_sources[source] = true
+      end
+      stored_rows.delete_if do |(row_locale, source), row|
+        row_locale == locale && row.is_synchronized_from_codebase && row.target.eql?(row.target_initial) && !updated_sources[source]
+      end
+      true
     end
 
     def translate(locale, source)
-      catalogue = File.read(File.join(ROOT, "zammad-package/i18n/wasalx.#{locale}.po"), encoding: 'UTF-8')
+      if stored_rows
+        target = stored_rows[[locale, source]]&.target
+        return target.presence || source
+      end
+
+      path = File.join(ROOT, "zammad-package/i18n/wasalx.#{locale}.po")
+      return source unless File.file?(path)
+
+      catalogue = File.read(path, encoding: 'UTF-8')
       catalogue[/^msgid "#{Regexp.escape(source)}"\r?\nmsgstr "([^"]+)"/, 1] || source
     end
   end
@@ -138,7 +204,7 @@ class Setting
     end
 
     def get(name)
-      values.fetch(name)
+      values[name]
     end
 
     def set(name, value)
@@ -584,6 +650,7 @@ class TicketPolicy
   def agent_read_access?; permitted?(:agent_read_access?); end
   def agent_update_access?; permitted?(:agent_update_access?); end
   def create?; permitted?(:create?); end
+  def follow_up?; permitted?(:follow_up?); end
 
   private
 
@@ -620,11 +687,13 @@ module Wasalx::MembershipAccess
 end
 
 module CreatesTicketArticles; end
+load File.join(ROOT, 'zammad-package/lib/wasalx/portal_delegation.rb')
 load File.join(ROOT, 'zammad-package/app/controllers/api/v1/wasalx_controller.rb')
 load File.join(ROOT, 'zammad-package/app/controllers/api/v1/wasalx_portal_workspace_controller.rb')
 load File.join(ROOT, 'zammad-package/db/addon/wasalx/202608240008_enable_wasalx_modern_desktop_ui.rb')
 load File.join(ROOT, 'zammad-package/db/addon/wasalx/202610050016_sync_wasalx_reply_preview_translations.rb')
 load File.join(ROOT, 'zammad-package/db/addon/wasalx/202610180007_sync_wasalx_attachment_translation.rb')
+load File.join(ROOT, 'zammad-package/db/addon/wasalx/202612270001_sync_wasalx_attachment_body_translation.rb')
 
 module Validations
   class TicketArticleValidator
@@ -645,11 +714,34 @@ end
 load File.join(ROOT, 'zammad-package/lib/validations/ticket_article_validator/wasalx_group_message.rb')
 
 class ZammadAgentPanelContractTest < Minitest::Test
+  def seed_portal_attachment_translations!
+    Translation.core_catalogs = {
+      'ar' => { 'Attachment' => 'المرفق' },
+      'en-us' => { 'Attachment' => 'Attachment' }
+    }
+    Translation.stored_rows = {
+      ['ar', 'Attachment'] => Translation::Row.new(
+        locale: 'ar', source: 'Attachment', target: 'المرفق', target_initial: 'المرفق',
+        is_synchronized_from_codebase: true, synchronized_from_translation_file: 'i18n/zammad.ar.po', updated_by_id: 1
+      ),
+      ['ar', 'wasalx.portal.attachment_only_body'] => Translation::Row.new(
+        locale: 'ar', source: 'wasalx.portal.attachment_only_body', target: 'مرفق', target_initial: 'مرفق',
+        is_synchronized_from_codebase: true, synchronized_from_translation_file: 'i18n/wasalx.ar.po', updated_by_id: 1
+      ),
+      ['en-us', 'Attachment'] => Translation::Row.new(
+        locale: 'en-us', source: 'Attachment', target: 'Attachment', target_initial: 'Attachment',
+        is_synchronized_from_codebase: true, synchronized_from_translation_file: 'i18n/zammad.pot', updated_by_id: 1
+      )
+    }
+  end
+
   def test_portal_article_writer_uses_the_workspace_locale_only_for_attachment_only_notes_and_email
-    Setting.set('locale_default', 'ar')
+    seed_portal_attachment_translations!
     writer = Api::V1::WasalxPortalWorkspaceController::ArticleWriter.new(nil)
     writer.define_singleton_method(:article_create) { |_ticket, attributes| attributes }
+    key = Api::V1::WasalxPortalWorkspaceController::ArticleWriter::ATTACHMENT_LABEL_KEY
 
+    Setting.set('locale_default', 'ar')
     %w[note email].each do |type|
       attributes = { type: type, body: '', form_id: 'verified-upload-cache' }
       assert_equal attributes.transform_keys(&:to_s).merge('body' => 'مرفق'), writer.call(nil, attributes)
@@ -657,8 +749,203 @@ class ZammadAgentPanelContractTest < Minitest::Test
       assert_equal '', writer.call(nil, attributes.merge(form_id: nil)).fetch('body')
     end
 
+    # Stock Zammad ignores package .po files for en-us, so the DB has no row for the package key.
+    Setting.set('locale_default', 'en-us')
+    %w[note email].each do |type|
+      body = writer.call(nil, { type: type, body: '', form_id: 'verified-upload-cache' }).fetch('body')
+      assert_equal 'Attachment', body
+      refute_equal key, body
+    end
+
+    # Missing or unset locale and missing DB rows must never expose the raw translation key.
+    [nil, '', 'fr-fr'].each do |locale|
+      Setting.set('locale_default', locale)
+      body = writer.call(nil, { type: 'email', body: '', form_id: 'verified-upload-cache' }).fetch('body')
+      assert_equal 'Attachment', body
+      refute_equal key, body
+    end
+
+    # Missing Arabic DB row falls back to the packaged Arabic catalogue rather than the raw key.
+    Translation.stored_rows.delete(['ar', key])
+    Setting.set('locale_default', 'ar')
+    assert_equal 'مرفق', writer.call(nil, { type: 'note', body: '', form_id: 'verified-upload-cache' }).fetch('body')
+
+    # Missing in both DB and package catalogues still falls back to a human-readable label.
+    [nil, '', '   ', key].each do |broken_lookup|
+      Wasalx::AddonMessage.stub(:lookup, broken_lookup) do
+        body = writer.call(nil, { type: 'email', body: '', form_id: 'verified-upload-cache' }).fetch('body')
+        assert_equal 'Attachment', body
+        refute_equal key, body
+      end
+    end
+
+    # An explicit DB customization is respected.
+    Translation.stored_rows[['ar', key]] = Translation::Row.new(
+      locale: 'ar', source: key, target: 'ملف مرفق', target_initial: 'مرفق',
+      is_synchronized_from_codebase: true, synchronized_from_translation_file: 'i18n/wasalx.ar.po', updated_by_id: 2
+    )
+    assert_equal 'ملف مرفق', writer.call(nil, { type: 'note', body: '', form_id: 'verified-upload-cache' }).fetch('body')
+
     whatsapp = { type: 'wasalx group message', body: '', form_id: 'verified-upload-cache' }
     assert_equal whatsapp.transform_keys(&:to_s), writer.call(nil, whatsapp)
+  end
+
+  def test_attachment_body_translation_migration_restores_core_arabic_and_syncs_package_key
+    Translation.synced_locales = []
+    Translation.core_catalogs = { 'ar' => { 'Attachment' => 'المرفق' } }
+    Translation.stored_rows = {
+      ['ar', 'Attachment'] => Translation::Row.new(
+        locale: 'ar', source: 'Attachment', target: 'مرفق', target_initial: 'مرفق',
+        is_synchronized_from_codebase: true, synchronized_from_translation_file: 'i18n/wasalx.ar.po', updated_by_id: 1
+      )
+    }
+
+    UserInfo.with_user_id(17) do
+      SyncWasalxAttachmentBodyTranslation.up
+      assert_equal 17, UserInfo.current_user_id
+    end
+
+    assert_equal ['ar'], Translation.synced_locales
+    assert_equal 1, Translation.sync_user_id
+
+    core_row = Translation.stored_rows.fetch(['ar', 'Attachment'])
+    assert_equal 'المرفق', core_row.target
+    assert_equal 'المرفق', core_row.target_initial
+    assert_equal 'i18n/zammad.ar.po', core_row.synchronized_from_translation_file
+
+    key_row = Translation.stored_rows.fetch(['ar', 'wasalx.portal.attachment_only_body'])
+    assert_equal 'مرفق', key_row.target
+    assert_equal 'مرفق', key_row.target_initial
+    assert_equal 'i18n/wasalx.ar.po', key_row.synchronized_from_translation_file
+
+    # Re-running the migration is idempotent.
+    SyncWasalxAttachmentBodyTranslation.up
+    assert_equal 'المرفق', Translation.stored_rows.fetch(['ar', 'Attachment']).target
+    assert_equal 'مرفق', Translation.stored_rows.fetch(['ar', 'wasalx.portal.attachment_only_body']).target
+
+    # Operator customization on core Attachment is preserved while target_initial resets to core.
+    Translation.stored_rows[['ar', 'Attachment']] = Translation::Row.new(
+      locale: 'ar', source: 'Attachment', target: 'مرفق مخصص', target_initial: 'مرفق',
+      is_synchronized_from_codebase: true, synchronized_from_translation_file: 'i18n/wasalx.ar.po', updated_by_id: 5
+    )
+    SyncWasalxAttachmentBodyTranslation.up
+    customized = Translation.stored_rows.fetch(['ar', 'Attachment'])
+    assert_equal 'مرفق مخصص', customized.target
+    assert_equal 'المرفق', customized.target_initial
+    assert_equal 'i18n/zammad.ar.po', customized.synchronized_from_translation_file
+  end
+
+  def test_portal_preview_uses_localized_attachment_label_for_notes_and_email_only
+    seed_portal_attachment_translations!
+    actor = FakeUser.new(%w[ticket.agent], 77, [4])
+    User.records[77] = actor
+    form_id = '52000000-0000-4000-8000-000000000001'
+    updated_at = Time.utc(2026, 12, 27, 12, 0, 0)
+    version = updated_at.iso8601(6)
+    upload = TestStoreItem.new(
+      id: 91, filename: 'receipt.pdf', file_size: 128, content: 'x' * 128, created_by_id: 77,
+      created_at: Time.now - 1,
+      preferences: {
+        'Content-Type' => 'application/pdf',
+        'Wasalx-Portal-SHA256' => 'b' * 64,
+        'Wasalx-Portal-Target' => { 'kind' => 'TICKET', 'id' => '42' }
+      }
+    )
+    UploadCache.seed(form_id, [upload])
+    group = Struct.new(:id, :name).new(4, 'Support')
+    customer = Struct.new(:fullname).new('Synthetic Customer')
+
+    build_controller = lambda do |channel_name:, body:, internal:|
+      ticket_record = Ticket.new(
+        id: 42, number: '10042', title: 'Support case', group_id: 4,
+        wasalx_connection_id: channel_name == 'whatsapp' ? '12000000-0000-4000-8000-000000000001' : nil,
+        wasalx_group_id: channel_name == 'whatsapp' ? '40000000-0000-4000-8000-000000000004' : nil,
+        wasalx_group_name: channel_name == 'whatsapp' ? 'Support Group' : nil
+      )
+      ticket_record.define_singleton_method(:updated_at) { updated_at }
+      ticket_record.define_singleton_method(:group) { group }
+      ticket_record.define_singleton_method(:customer) { customer }
+      ticket_record.define_singleton_method(:wasalx_bot_conversation) { nil }
+      ticket_record.define_singleton_method(:wasalx_bot_state) { nil }
+      ticket_record.define_singleton_method(:reload) { self }
+      Ticket.record = ticket_record
+
+      controller = Api::V1::WasalxPortalWorkspaceController.new
+      controller.instance_variable_set(:@actor, actor)
+      controller.instance_variable_set(:@envelope, { 'operation' => 'PREVIEW' })
+      controller.instance_variable_set(:@input, {
+        'ticket_id' => '42',
+        'expected_updated_at' => version,
+        'body' => body,
+        'internal' => internal,
+        'form_id' => form_id,
+        'attachment_ids' => ['91']
+      })
+      controller.define_singleton_method(:channel) { |_ticket| channel_name }
+      controller.define_singleton_method(:reply_allowed?) { |_ticket| true }
+      controller.define_singleton_method(:email_reply_attributes) do |_ticket|
+        { to: 'customer@example.test', subject: 'Support case', in_reply_to: '<msg-1@example.test>' }
+      end
+      controller
+    end
+
+    key = Api::V1::WasalxPortalWorkspaceController::ArticleWriter::ATTACHMENT_LABEL_KEY
+    Wasalx::PortalEmailSender.stub(:available?, true) do
+      # Internal note: Arabic, English (no en-us DB row), missing translation, and explicit draft text.
+      expected_empty_sha = Wasalx::ServiceIdentity.digest(
+        ticket_id: '42', ticket_updated_at: version, body: '', internal: true, form_id: form_id,
+        attachment_ids: ['91'], attachments: [{ id: '91', name: 'receipt.pdf', size: 128,
+                                                mime_type: 'application/pdf', sha256: 'b' * 64 }]
+      )
+      [['ar', 'مرفق'], ['en-us', 'Attachment'], ['fr-fr', 'Attachment']].each do |locale, expected_text|
+        Setting.set('locale_default', locale)
+        result = build_controller.call(channel_name: 'email', body: '', internal: true).send(:preview)
+        assert_equal expected_text, result.fetch(:text)
+        refute_equal key, result.fetch(:text)
+        assert_equal expected_empty_sha, result.fetch(:draft_sha256)
+        assert_equal 'internal_note', result.fetch(:channel)
+        assert_equal 'INTERNAL_ONLY', result.fetch(:routing_notice)
+        assert_equal true, result.fetch(:can_send)
+      end
+
+      Setting.set('locale_default', 'ar')
+      note_with_text = build_controller.call(channel_name: 'email', body: 'Internal draft', internal: true).send(:preview)
+      assert_equal 'Internal draft', note_with_text.fetch(:text)
+
+      # Email reply: Arabic, English, missing translation, and explicit draft text.
+      [['ar', 'مرفق'], ['en-us', 'Attachment'], ['fr-fr', 'Attachment']].each do |locale, expected_text|
+        Setting.set('locale_default', locale)
+        result = build_controller.call(channel_name: 'email', body: '', internal: false).send(:preview)
+        assert_equal expected_text, result.fetch(:text)
+        refute_equal key, result.fetch(:text)
+        assert_equal 'email', result.fetch(:channel)
+        assert_equal 'EMAIL', result.fetch(:routing_notice)
+        assert_equal 'customer@example.test', result.fetch(:recipient)
+        assert_equal true, result.fetch(:quoted)
+        assert_equal true, result.fetch(:can_send)
+      end
+
+      Wasalx::AddonMessage.stub(:lookup, nil) do
+        Setting.set('locale_default', 'fr-fr')
+        result = build_controller.call(channel_name: 'email', body: '', internal: false).send(:preview)
+        assert_equal 'Attachment', result.fetch(:text)
+        refute_equal key, result.fetch(:text)
+      end
+
+      Setting.set('locale_default', 'ar')
+      email_with_text = build_controller.call(channel_name: 'email', body: 'Email draft', internal: false).send(:preview)
+      assert_equal 'Email draft', email_with_text.fetch(:text)
+
+      # WhatsApp reply: never substitutes the attachment label; forwards empty body + has_attachments.
+      Wasalx::Client.post_results = [{ 'text' => '', 'replyToMessageId' => nil }]
+      whatsapp = build_controller.call(channel_name: 'whatsapp', body: '', internal: false).send(:preview)
+      assert_equal '', whatsapp.fetch(:text)
+      assert_equal 'whatsapp', whatsapp.fetch(:channel)
+      assert_equal 'WHATSAPP', whatsapp.fetch(:routing_notice)
+      assert_equal true, whatsapp.fetch(:can_send)
+      assert_equal '', Wasalx::Client.post_calls.last.dig(:payload, :body)
+      assert_equal true, Wasalx::Client.post_calls.last.dig(:payload, :has_attachments)
+    end
   end
 
   def test_wasalx_group_message_requires_body_or_a_native_attachment
@@ -1106,6 +1393,8 @@ class ZammadAgentPanelContractTest < Minitest::Test
 
   def setup
     Wasalx::Client.reset_panel_test!
+    Translation.stored_rows = nil
+    Translation.core_catalogs = nil
     ActiveSupport::SecurityUtils.comparisons = 0
     ENV['WASALX_SERVICE_JWT_SECRET'] = 'synthetic-template-recovery-secret'
     ENV['WASALX_PORTAL_URL'] = 'https://portal.wasalx.test/'
