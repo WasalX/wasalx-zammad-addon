@@ -3,7 +3,9 @@
 import { reactive } from 'vue'
 import { vi } from 'vitest'
 
-export const route = reactive({ query: {} as Record<string, string | undefined> })
+export const route = reactive({
+  query: {} as Record<string, string | undefined>,
+})
 export const replace = vi.fn(async () => undefined)
 export const useRoute = () => route
 export const useRouter = () => ({ replace })

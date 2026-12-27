@@ -4,9 +4,10 @@ This repository builds and tests the AGPL-3.0-only WasalX Zammad add-on package.
 
 ## Branching and merging
 
-- Open focused pull requests against `main` and squash-merge when `ci-gate` is green.
-- Keep commits and PRs clean, minimal, and free of secrets or private environment details (this repository is public).
-- Follow the Anti-Over-Engineering rule in [AGENTS.md](AGENTS.md): keep workflows and tooling simple and focused on real product build, test, and security checks.
+- Open one focused PR per change from a short-lived branch, synced with `origin/main`, using the [PR template](.github/pull_request_template.md).
+- Squash-merge when `ci-gate` is green. Only changes on the [critical paths](AGENTS.md#critical-paths) also need an independent review.
+- Keep unfinished work in a draft PR. Never leave it only on a local branch.
+- If `main` turns red, revert first through a PR, then land a forward fix with a regression test.
 
 ## CI
 
@@ -25,6 +26,20 @@ Local formatting and linting are configured via `.pre-commit-config.yaml`, `.pre
 - `pnpm exec stylelint <paths>` for CSS/Vue styles
 - `pre-commit run --files <paths>` for all configured hooks including RuboCop
 
+The Ruby contract tests need more than `pnpm install`:
+
+- Ruby with Minitest on `PATH`.
+- The platform contracts that the `Fetch pinned platform test contracts` step in [CI](.github/workflows/ci.yml) downloads. Run that step's commands from the repository root. Git ignores the fetched files.
+- Optional: the upstream Zammad files from the next CI step, with `WASALX_TEST_NATIVE_ROOT` set to their folder. Without them, the membership contract skips its native transport case. CI always runs it.
+
 ## Releases and DEV promotion
 
+Raise `version` in [package-source.json](zammad-package/package-source.json) whenever packaged files change, so one version never has two digests.
+
 Use [release categories](.github/release.yml) to organize changelog labels. The platform pins the add-on commit and package digest in `zammad-addon.json` and manages DEV promotion, release candidates, and rollbacks.
+
+## Deviations
+
+| Rule                             | Exception and reason                                                                                                                                                                                                                       | Review by  |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
+| Format and lint run in `ci-gate` | They run only through the local pre-commit hooks, on changed files. Some package sources do not pass yet, and reformatting them changes the shipped package. Clean them together with a package version change, then add the checks to CI. | 2027-03-31 |
