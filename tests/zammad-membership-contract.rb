@@ -439,7 +439,7 @@ class MembershipContractTest < Minitest::Test
     scope.const_set(:Rails, rails)
     scope.const_set(:WebsocketServer, websocket_server)
     models = %i[
-      UploadCacheCleanupJob Ticket User ApplicationController GraphqlChannel
+      UploadCacheCleanupJob Ticket Taskbar User ApplicationController GraphqlChannel
       Authorization SessionsController Token Sessions
     ]
     models.each { |name| scope.const_set(name, Class.new) }
@@ -457,6 +457,7 @@ class MembershipContractTest < Minitest::Test
     scope::Ticket::Article.const_set(:NormalizeWasalxMessageId, Module.new)
     scope::Ticket.const_set(:EnqueueWasalxTicketStateJob, Module.new)
     scope::Ticket.const_set(:RespectsWasalxAvailability, Module.new)
+    scope::Taskbar.const_set(:EnqueueWasalxDirectTicketReadJob, Module.new)
     scope::User.const_set(:TwoFactorPreference, Class.new)
 
     # Keep unrelated session concerns from mutating the shared test modules.
