@@ -1,6 +1,24 @@
-Closes #<!-- issue number. Use Closes or Refs with #n or owner/repo#n. Separate multiple clauses with commas, or use No issue: <reason>. -->
+## Summary
 
-What: <!-- Describe the change in one or two sentences. -->
-Why: <!-- Explain why the change is needed. -->
-Test: <!-- Name the tests or checks that verify the change. -->
-Changelog: <!-- Write one user-facing release note, or none. -->
+What changed?
+
+Why is it needed?
+
+Issue link: `Closes #N`, `Refs #N`, or `No issue: <reason>`
+
+## Verification
+
+Commands and checks run locally:
+
+-
+
+## Compatibility and safety
+
+- [ ] Zammad core is untouched.
+- [ ] English and Arabic or RTL behavior was checked when UI changed.
+- [ ] No secrets, private operational details, or real data are included.
+- [ ] A regression test covers each behavior change.
+
+## Changelog
+
+<!-- One user-facing release note, or `none` for internal-only changes. -->
