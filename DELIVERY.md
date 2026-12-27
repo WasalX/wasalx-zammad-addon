@@ -13,7 +13,7 @@ This repository builds and tests the AGPL-3.0-only WasalX Zammad add-on package.
 
 [CI](.github/workflows/ci.yml) runs on pull requests, pushes to `main`, daily schedule, and manual dispatch:
 
-- **`checks`**: installs pinned Node/pnpm dependencies and Ruby (`ruby-minitest`), verifies copyright headers (`scripts/check-copyright-headers.mjs`), builds the `.zpm` package (`pnpm run zammad:package`), checks `build/zammad` for unexpected changes, runs package and Ruby contract tests (`pnpm run test:package` plus standalone Ruby contracts), and runs sidebar typecheck and Vitest component tests (`pnpm run typecheck` and `pnpm run test:components`).
+- **`checks`**: installs pinned Node/pnpm dependencies and Ruby (`ruby-minitest`), tests and runs the copyright header guard (`scripts/check-copyright-headers.mjs`), builds the `.zpm` package (`pnpm run zammad:package`), checks `build/zammad` for unexpected changes, runs package and Ruby contract tests (`pnpm run test:package` plus standalone Ruby contracts), and runs sidebar typecheck and Vitest component tests (`pnpm run typecheck` and `pnpm run test:components`).
 - **`codeql`** and **`code-scanning-gate`**: run [CodeQL](.github/workflows/codeql.yml) across Ruby, JavaScript/TypeScript, and GitHub Actions on `main` pushes, daily schedules, and manual dispatches, and fail scheduled/dispatched runs if open blocking alerts exist (`scripts/check-code-scanning.sh`).
 - **`ci-gate`**: required status check on `main` verifying that `checks` (and CodeQL where applicable) succeeded.
 
