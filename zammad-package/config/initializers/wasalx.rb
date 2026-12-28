@@ -41,6 +41,8 @@ Rails.application.config.to_prepare do
   Ticket.include(ticket_concern) if !(Ticket < ticket_concern)
   availability_concern = Ticket::RespectsWasalxAvailability
   Ticket.include(availability_concern) if !(Ticket < availability_concern)
+  mobile_ticket_concern = Taskbar::EnqueueWasalxDirectTicketReadJob
+  Taskbar.include(mobile_ticket_concern) unless Taskbar < mobile_ticket_concern
   {
     ActionDispatch::Session::ActiveRecordStore => Wasalx::SessionRefresh::Store,
     Auth::User => Wasalx::ServiceIdentity::PasswordAuthentication,
