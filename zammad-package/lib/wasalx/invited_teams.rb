@@ -28,7 +28,9 @@ module Wasalx
         wanted = payload.fetch('teams').to_h { |team| [team['team_id'], team['access']] }
         # Same lock order as a manual change: the team, the membership, the person.
         # A team that was deleted or turned off since the invitation is left out.
+        requested_team_ids = wanted.keys.sort
         teams = Group.lock.where(id: wanted.keys.map(&:to_i), active: true).order(:id).to_a.map { |group| group.id.to_s }
+        missing_team_ids = requested_team_ids - teams
         row = WasalxMembership.lock.find_by(portal_user_id: member, tenant_id: payload['tenant_id'], instance_id: payload['instance_id'])
         user = row&.user_id && User.lock.find_by(id: row.user_id)
         next({ state: 'UNAVAILABLE' }) unless user && ready?(row, user, payload)
@@ -41,7 +43,14 @@ module Wasalx
           user.updated_by_id = service_user.id
           user.save!
         end
-        result = { state: 'APPLIED', team_ids: teams }
+        result = {
+          state: missing_team_ids.empty? ? 'APPLIED' : 'PARTIAL',
+          requested_team_ids: requested_team_ids,
+          applied_team_ids: teams,
+          missing_team_ids: missing_team_ids,
+          # Kept for older control-plane readers during the expand/contract window.
+          team_ids: teams,
+        }
         WasalxAdminOperation.create!(operation_id: invitation, portal_user_id: member, native_user_id: user.id,
                                      kind: KIND, target_id: nil, request_sha256: digest, result: result)
         result
