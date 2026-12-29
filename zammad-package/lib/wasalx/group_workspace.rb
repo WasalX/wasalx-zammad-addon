@@ -146,9 +146,12 @@ module Wasalx
       { items: visible, next_cursor: page['next_cursor'] }
     end
 
-    def ticket_groups
+    def ticket_groups(limit: nil, after: nil)
       ensure_agent!
-      groups = Group.where(id: @actor.group_ids_access('create'), active: true).order(:name)
+      groups, = paginate_by_id(
+        Group.where(id: @actor.group_ids_access('create'), active: true),
+        after_id: after, limit: limit, label: 'group'
+      )
       groups.map { |group| { id: group.id.to_s, name: group.name.to_s } }
     end
 
