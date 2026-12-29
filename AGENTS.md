@@ -34,6 +34,6 @@ A PR needs one independent full-diff review before merging only when it touches 
 
 - Use Node.js matching [CI](.github/workflows/ci.yml) and the pinned pnpm version in [package.json](package.json): `corepack enable && pnpm install --frozen-lockfile`.
 - `pnpm run zammad:package` builds the `.zpm` and manifest into `build/zammad`. Run it before `pnpm run test:package`.
-- `pnpm run test:package` runs the package and Ruby contract tests. It needs Ruby and the fetched contracts listed in [DELIVERY.md](DELIVERY.md#source-checks).
+- `pnpm run test:package` runs the package harness and most Ruby contracts. CI separately runs `portal-delegation-test.rb`, `portal-mail-delivery-contract.rb`, and `zammad-redis-tls.test.rb`. It needs Ruby and the fetched contracts listed in [DELIVERY.md](DELIVERY.md#source-checks).
 - `pnpm run typecheck` and `pnpm run test:components` check the sidebar and Groups UI.
 - `pnpm run format <paths>` formats JS/TS/Vue/CSS. See [DELIVERY.md](DELIVERY.md#source-checks) for linting.
