@@ -101,7 +101,8 @@ class InvitedTeamsContract < Minitest::Test
 
   def test_the_chosen_access_is_given_and_other_teams_stay
     UserGroup.create!(user_id: 12, group_id: 2, access: 'overview')
-    assert_equal({ 'state' => 'APPLIED', 'team_ids' => ['1'] }, grant)
+    assert_equal({ 'state' => 'APPLIED', 'requested_team_ids' => ['1'], 'applied_team_ids' => ['1'],
+                   'missing_team_ids' => [], 'team_ids' => ['1'] }, grant)
     assert_equal REPLY.sort, access(1)
     assert_equal ['overview'], access(2)
     assert_equal [1, 2], [@user.saves, @user.updated_by_id]
@@ -122,15 +123,28 @@ class InvitedTeamsContract < Minitest::Test
     assert_empty access(2)
   end
 
+  def test_a_legacy_reduced_receipt_is_reported_as_partial_on_replay
+    requested = payload(teams: [{ 'team_id' => '1', 'access' => REPLY }, { 'team_id' => '2', 'access' => REPLY }])
+    WasalxAdminOperation.create!(operation_id: INVITATION, portal_user_id: MEMBER, native_user_id: 12,
+                                 kind: Wasalx::InvitedTeams::KIND, target_id: nil,
+                                 request_sha256: Wasalx::ServiceIdentity.digest(requested.slice('user_id', 'invitation_id', 'teams')),
+                                 result: { 'state' => 'APPLIED', 'team_ids' => ['1'] })
+    assert_equal({ 'state' => 'PARTIAL', 'requested_team_ids' => ['1', '2'],
+                   'applied_team_ids' => ['1'], 'missing_team_ids' => ['2'], 'team_ids' => ['1'] },
+                  grant(teams: requested['teams']))
+  end
+
   def test_a_missing_or_turned_off_team_is_left_out_and_the_rest_is_given
     teams = %w[3 9 2].map { |id| { 'team_id' => id, 'access' => %w[read overview] } }
-    assert_equal ['2'], grant(teams: teams)['team_ids']
+    assert_equal({ 'state' => 'PARTIAL', 'requested_team_ids' => %w[2 3 9],
+                   'applied_team_ids' => ['2'], 'missing_team_ids' => %w[3 9], 'team_ids' => ['2'] }, grant(teams: teams))
     assert_equal %w[overview read], access(2)
     assert_empty access(3)
   end
 
   def test_when_no_team_is_left_the_invitation_is_still_settled
-    assert_equal({ 'state' => 'APPLIED', 'team_ids' => [] }, grant(teams: [{ 'team_id' => '9', 'access' => ['full'] }]))
+    assert_equal({ 'state' => 'PARTIAL', 'requested_team_ids' => ['9'], 'applied_team_ids' => [],
+                   'missing_team_ids' => ['9'], 'team_ids' => [] }, grant(teams: [{ 'team_id' => '9', 'access' => ['full'] }]))
     assert_nil @user.saves
     assert_equal 1, WasalxAdminOperation.rows.length
   end

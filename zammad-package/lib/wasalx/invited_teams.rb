@@ -22,13 +22,15 @@ module Wasalx
         WasalxAdminOperation.connection.execute("SELECT pg_advisory_xact_lock(#{lock})")
         if (receipt = WasalxAdminOperation.find_by(operation_id: invitation))
           same = receipt.kind == KIND && receipt.portal_user_id == member && receipt.request_sha256 == digest
-          next same ? receipt.result : { state: 'CONFLICT' }
+          next same ? normalized_result(receipt.result, payload.fetch('teams')) : { state: 'CONFLICT' }
         end
 
         wanted = payload.fetch('teams').to_h { |team| [team['team_id'], team['access']] }
         # Same lock order as a manual change: the team, the membership, the person.
         # A team that was deleted or turned off since the invitation is left out.
+        requested_team_ids = wanted.keys.sort
         teams = Group.lock.where(id: wanted.keys.map(&:to_i), active: true).order(:id).to_a.map { |group| group.id.to_s }
+        missing_team_ids = requested_team_ids - teams
         row = WasalxMembership.lock.find_by(portal_user_id: member, tenant_id: payload['tenant_id'], instance_id: payload['instance_id'])
         user = row&.user_id && User.lock.find_by(id: row.user_id)
         next({ state: 'UNAVAILABLE' }) unless user && ready?(row, user, payload)
@@ -41,7 +43,14 @@ module Wasalx
           user.updated_by_id = service_user.id
           user.save!
         end
-        result = { state: 'APPLIED', team_ids: teams }
+        result = {
+          state: missing_team_ids.empty? ? 'APPLIED' : 'PARTIAL',
+          requested_team_ids: requested_team_ids,
+          applied_team_ids: teams,
+          missing_team_ids: missing_team_ids,
+          # Kept for older control-plane readers during the expand/contract window.
+          team_ids: teams,
+        }
         WasalxAdminOperation.create!(operation_id: invitation, portal_user_id: member, native_user_id: user.id,
                                      kind: KIND, target_id: nil, request_sha256: digest, result: result)
         result
@@ -57,6 +66,25 @@ module Wasalx
     def self.combined(current, added)
       access = Array(current) | added
       access.include?('full') ? ['full'] : access
+    end
+
+    # Receipts written before the explicit partial-result contract are upgraded
+    # from their legacy team_ids field. A reduced legacy receipt is surfaced as
+    # PARTIAL on replay so it cannot stay silently settled.
+    def self.normalized_result(result, requested)
+      return result if result.is_a?(Hash) && (result.key?('requested_team_ids') || result.key?(:requested_team_ids))
+
+      requested_team_ids = requested.map { |team| team['team_id'] }.sort
+      legacy_team_ids = result.is_a?(Hash) ? (result['team_ids'] || result[:team_ids]) : nil
+      applied_team_ids = Array(legacy_team_ids).map(&:to_s).sort
+      missing_team_ids = requested_team_ids - applied_team_ids
+      {
+        'state' => missing_team_ids.empty? ? 'APPLIED' : 'PARTIAL',
+        'requested_team_ids' => requested_team_ids,
+        'applied_team_ids' => applied_team_ids,
+        'missing_team_ids' => missing_team_ids,
+        'team_ids' => applied_team_ids,
+      }
     end
 
     def self.validate!(payload)
