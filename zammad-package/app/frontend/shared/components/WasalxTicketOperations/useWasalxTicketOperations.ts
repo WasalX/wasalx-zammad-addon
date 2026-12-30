@@ -6,6 +6,7 @@ import {
   onBeforeUnmount,
   onDeactivated,
   ref,
+  shallowRef,
   watch,
   type Ref,
 } from 'vue'
@@ -73,7 +74,7 @@ export function useWasalxTicketOperations(
   const retryFailure = ref<string | null>(null)
   const retryConfirmation = ref('')
   const retryToken = ref<string | null>(null)
-  let request: AbortController | undefined
+  const request = shallowRef<AbortController>()
   let retryGeneration = 0
   // Zammad keeps recent tickets alive in the background; only the shown one polls.
   let active = true
@@ -85,8 +86,8 @@ export function useWasalxTicketOperations(
   )
 
   const load = async (background = false, opened = false) => {
-    request?.abort()
-    request = undefined
+    request.value?.abort()
+    request.value = undefined
     if (!background) panel.value = null
     failure.value = null
     if (!ticketId.value) {
@@ -98,7 +99,7 @@ export function useWasalxTicketOperations(
 
     if (!background) loading.value = true
     const currentRequest = new AbortController()
-    request = currentRequest
+    request.value = currentRequest
     try {
       const response = await fetch(
         `/api/v1/wasalx/tickets/${ticketId.value}/panel`,
@@ -108,7 +109,7 @@ export function useWasalxTicketOperations(
           signal: currentRequest.signal,
         },
       )
-      if (request !== currentRequest) return
+      if (request.value !== currentRequest) return
       if (response.status === 404) {
         panel.value = null
         failures = 0
@@ -119,7 +120,7 @@ export function useWasalxTicketOperations(
       if (!response.ok)
         throw new Error(__('WasalX status could not be loaded.'))
       const value = (await response.json()) as WasalxPanel
-      if (request !== currentRequest) return
+      if (request.value !== currentRequest) return
       if (!validPanel(value, ticketId.value))
         throw new Error(__('WasalX returned an invalid status.'))
 
@@ -141,7 +142,7 @@ export function useWasalxTicketOperations(
       }
     } catch (error) {
       if (
-        request !== currentRequest ||
+        request.value !== currentRequest ||
         (error instanceof DOMException && error.name === 'AbortError')
       )
         return
@@ -152,8 +153,8 @@ export function useWasalxTicketOperations(
       // surface visible rather than turning a dependency outage into a dead end.
       visibility.show()
     } finally {
-      if (request === currentRequest) {
-        request = undefined
+      if (request.value === currentRequest) {
+        request.value = undefined
         if (!background) loading.value = false
       }
     }
@@ -172,7 +173,7 @@ export function useWasalxTicketOperations(
     { immediate: true },
   )
   const refreshWhenVisible = () => {
-    if (active && document.visibilityState === 'visible' && !request)
+    if (active && document.visibilityState === 'visible' && !request.value)
       void load(true)
   }
   const refreshTimer = window.setInterval(() => {
@@ -190,8 +191,8 @@ export function useWasalxTicketOperations(
   document.addEventListener('visibilitychange', refreshWhenVisible)
   onBeforeUnmount(() => {
     retryGeneration += 1
-    request?.abort()
-    request = undefined
+    request.value?.abort()
+    request.value = undefined
     if (refreshTimer) window.clearInterval(refreshTimer)
     document.removeEventListener('visibilitychange', refreshWhenVisible)
   })
