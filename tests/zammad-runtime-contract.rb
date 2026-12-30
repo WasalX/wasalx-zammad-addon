@@ -1529,6 +1529,8 @@ class ZammadRuntimeContractTest < Minitest::Test
 
   def test_real_client_streams_media_with_a_hard_size_type_and_digest_boundary
     payload = 'streamed'.b
+    previous_origins = ENV['WASALX_MEDIA_ALLOWED_ORIGINS']
+    ENV['WASALX_MEDIA_ALLOWED_ORIGINS'] = 'https://media.example.invalid'
     success = streaming_response(Net::HTTPOK, '200', ['str'.b, 'eamed'.b], {
       'Content-Length' => payload.bytesize.to_s,
       'Content-Type' => 'image/png; charset=binary'
@@ -1568,6 +1570,124 @@ class ZammadRuntimeContractTest < Minitest::Test
           expected_content_type: 'image/png', expected_sha256: '0' * 64
         )
       end
+    end
+  ensure
+    if previous_origins.nil?
+      ENV.delete('WASALX_MEDIA_ALLOWED_ORIGINS')
+    else
+      ENV['WASALX_MEDIA_ALLOWED_ORIGINS'] = previous_origins
+    end
+  end
+
+  def test_real_client_pins_media_downloads_to_configured_storage_origins_and_fails_closed
+    payload = 'pinned'.b
+    digest = Digest::SHA256.hexdigest(payload)
+    previous_origins = ENV['WASALX_MEDIA_ALLOWED_ORIGINS']
+    success = streaming_response(Net::HTTPOK, '200', [payload], {
+      'Content-Length' => payload.bytesize.to_s,
+      'Content-Type' => 'image/png'
+    })
+
+    # Fails closed when WASALX_MEDIA_ALLOWED_ORIGINS is absent or blank.
+    [nil, '', '   '].each do |unconfigured|
+      unconfigured.nil? ? ENV.delete('WASALX_MEDIA_ALLOWED_ORIGINS') : ENV['WASALX_MEDIA_ALLOWED_ORIGINS'] = unconfigured
+      with_http_response(success) do |captured_request|
+        error = assert_raises(Wasalx::Client::PermanentRequestFailed) do
+          Wasalx::Client.download(
+            'https://media.example.invalid/object', payload.bytesize,
+            expected_content_type: 'image/png', expected_sha256: digest
+          )
+        end
+        assert_equal 'WasalX media origin is not configured', error.message
+        assert_nil captured_request.call
+      end
+    end
+
+    # Fails closed when configured origins contain malformed entries.
+    [
+      'https://media.example.invalid/bucket',
+      'https://media.example.invalid?x=1',
+      'https://media.example.invalid#frag',
+      'https://user:pass@media.example.invalid',
+      'ftp://media.example.invalid',
+      'https://media.example.invalid,',
+      ',https://media.example.invalid',
+      'not a valid origin'
+    ].each do |malformed|
+      ENV['WASALX_MEDIA_ALLOWED_ORIGINS'] = malformed
+      with_http_response(success) do |captured_request|
+        error = assert_raises(Wasalx::Client::PermanentRequestFailed) do
+          Wasalx::Client.download(
+            'https://media.example.invalid/object', payload.bytesize,
+            expected_content_type: 'image/png', expected_sha256: digest
+          )
+        end
+        assert_equal 'WasalX media origin is invalid', error.message
+        assert_nil captured_request.call
+      end
+    end
+
+    # Rejects untrusted download origins and invalid URLs without making HTTP calls.
+    ENV['WASALX_MEDIA_ALLOWED_ORIGINS'] = 'https://storage.example.invalid, https://media.example.invalid:9443'
+    [
+      'https://evil.example.invalid/object',
+      'https://storage.example.invalid.evil.invalid/object',
+      'http://storage.example.invalid/object',
+      'https://storage.example.invalid:8443/object',
+      'https://media.example.invalid/object'
+    ].each do |untrusted_url|
+      with_http_response(success) do |captured_request|
+        error = assert_raises(Wasalx::Client::PermanentRequestFailed) do
+          Wasalx::Client.download(
+            untrusted_url, payload.bytesize,
+            expected_content_type: 'image/png', expected_sha256: digest
+          )
+        end
+        assert_equal 'WasalX media origin is not allowed', error.message
+        assert_nil captured_request.call
+      end
+    end
+
+    [
+      'https://user:pass@storage.example.invalid/object',
+      'https://storage.example.invalid/object#frag',
+      'ftp://storage.example.invalid/object',
+      'http://[::1',
+      ''
+    ].each do |invalid_url|
+      with_http_response(success) do |captured_request|
+        error = assert_raises(Wasalx::Client::PermanentRequestFailed) do
+          Wasalx::Client.download(
+            invalid_url, payload.bytesize,
+            expected_content_type: 'image/png', expected_sha256: digest
+          )
+        end
+        assert_equal 'WasalX media URL is invalid', error.message
+        assert_nil captured_request.call
+      end
+    end
+
+    # Allows exact, case-insensitive, and default-port-equivalent configured origins.
+    [
+      'https://storage.example.invalid/object',
+      'https://storage.example.invalid:443/object',
+      'HTTPS://STORAGE.EXAMPLE.INVALID/object',
+      'https://media.example.invalid:9443/object?signature=abc'
+    ].each do |trusted_url|
+      with_http_response(success) do |captured_request|
+        result = Wasalx::Client.download(
+          trusted_url, payload.bytesize,
+          expected_content_type: 'image/png', expected_sha256: digest
+        )
+        assert_equal payload, result.fetch(:data)
+        refute_nil captured_request.call
+      end
+    end
+  ensure
+    if previous_origins.nil?
+      ENV.delete('WASALX_MEDIA_ALLOWED_ORIGINS')
+    else
+      ENV['WASALX_MEDIA_ALLOWED_ORIGINS'] = previous_origins
     end
   end
 

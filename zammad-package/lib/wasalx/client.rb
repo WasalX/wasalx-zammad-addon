@@ -43,10 +43,8 @@ module Wasalx
     end
 
     def self.download(url, maximum_bytes, expected_content_type:, expected_sha256:)
-      uri = URI.parse(url)
-      if !%w[http https].include?(uri.scheme) || uri.user || uri.password || uri.fragment
-        raise PermanentRequestFailed, 'WasalX media URL is invalid'
-      end
+      uri = parse_media_uri!(url)
+      verify_media_origin!(uri)
 
       if !maximum_bytes.is_a?(Integer) || maximum_bytes < 1 || maximum_bytes > 50_000_000
         raise PermanentRequestFailed, 'WasalX media size is invalid'
@@ -59,7 +57,7 @@ module Wasalx
       request['Accept'] = 'application/octet-stream'
       request['Accept-Encoding'] = 'identity'
       http = Net::HTTP.new(uri.host, uri.port)
-      http.use_ssl = uri.scheme == 'https'
+      http.use_ssl = uri.scheme.downcase == 'https'
       http.verify_mode = OpenSSL::SSL::VERIFY_PEER if http.use_ssl?
       http.open_timeout = 5
       http.read_timeout = 30
@@ -94,8 +92,50 @@ module Wasalx
       raise PermanentRequestFailed, 'WasalX media digest changed' if digest.hexdigest != expected_sha256
 
       { data: data, content_type: expected_content_type }
-    rescue URI::InvalidURIError, Timeout::Error, SocketError, EOFError, SystemCallError, OpenSSL::SSL::SSLError => e
+    rescue Timeout::Error, SocketError, EOFError, SystemCallError, OpenSSL::SSL::SSLError => e
       raise TemporaryRequestFailed, "WasalX media request failed (#{e.class.name})"
+    end
+
+    def self.parse_media_uri!(url)
+      raise PermanentRequestFailed, 'WasalX media URL is invalid' unless url.is_a?(String) && !url.strip.empty?
+
+      uri = URI.parse(url)
+      valid = %w[http https].include?(uri.scheme&.downcase) && !uri.host.to_s.empty? &&
+              uri.port.is_a?(Integer) && uri.port.between?(1, 65_535) &&
+              !uri.user && !uri.password && !uri.fragment
+      raise PermanentRequestFailed, 'WasalX media URL is invalid' unless valid
+
+      uri
+    rescue URI::InvalidURIError
+      raise PermanentRequestFailed, 'WasalX media URL is invalid'
+    end
+
+    def self.allowed_media_origins!
+      raw = ENV.fetch('WASALX_MEDIA_ALLOWED_ORIGINS', '')
+      raise PermanentRequestFailed, 'WasalX media origin is not configured' if raw.strip.empty?
+
+      raw.split(',', -1).map do |item|
+        entry = item.strip
+        raise PermanentRequestFailed, 'WasalX media origin is invalid' if entry.empty?
+
+        origin = URI.parse(entry)
+        valid = %w[http https].include?(origin.scheme&.downcase) && !origin.host.to_s.empty? &&
+                origin.port.is_a?(Integer) && origin.port.between?(1, 65_535) &&
+                !origin.user && !origin.password && !origin.query && !origin.fragment &&
+                ['', '/'].include?(origin.path.to_s)
+        raise PermanentRequestFailed, 'WasalX media origin is invalid' unless valid
+
+        [origin.scheme.downcase, origin.host.downcase, origin.port]
+      end
+    rescue URI::InvalidURIError
+      raise PermanentRequestFailed, 'WasalX media origin is invalid'
+    end
+
+    def self.verify_media_origin!(uri)
+      origin = [uri.scheme.downcase, uri.host.downcase, uri.port]
+      return if allowed_media_origins!.include?(origin)
+
+      raise PermanentRequestFailed, 'WasalX media origin is not allowed'
     end
 
     def self.request_json(request_class, path, payload, scope:, actor:)
@@ -115,7 +155,7 @@ module Wasalx
       request['X-Request-ID'] = SecureRandom.uuid
       request['User-Agent'] = 'WasalX-Zammad/0.5'
       http = Net::HTTP.new(uri.host, uri.port)
-      http.use_ssl = uri.scheme == 'https'
+      http.use_ssl = uri.scheme.downcase == 'https'
       http.verify_mode = OpenSSL::SSL::VERIFY_PEER if http.use_ssl?
       http.open_timeout = 5
       http.read_timeout = 15
@@ -208,6 +248,7 @@ module Wasalx
       [408, 425, 429].include?(status) || status >= 500
     end
     private_class_method :request_json, :conflict_code, :service_token, :actor_group_header,
-                         :actor_claims, :base64url, :retryable_status?
+                         :actor_claims, :base64url, :retryable_status?,
+                         :parse_media_uri!, :allowed_media_origins!, :verify_media_origin!
   end
 end

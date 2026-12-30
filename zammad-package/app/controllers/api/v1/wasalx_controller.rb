@@ -17,6 +17,13 @@ class Api::V1::WasalxController < ApplicationController
 
   def service_readiness
     ensure_group_service!
+    query = params || {}
+    groups, groups_next_cursor = paginate_by_id(
+      Group.where(active: true),
+      after_id: present_param(query[:groups_after]) || present_param(query[:after_id]) || present_param(query[:cursor]),
+      limit: present_param(query[:groups_limit]) || present_param(query[:limit]),
+      label: 'group'
+    )
     proof = Wasalx::InstalledPackage.verify!
     credentials = Setting.get('auth_openid_connect_credentials').to_h.with_indifferent_access
     # Return only public configuration, never credentials or the handover subject.
@@ -33,18 +40,37 @@ class Api::V1::WasalxController < ApplicationController
         password_login_disabled: Setting.get('user_show_password_login') == false
       },
       mail: Wasalx::PortalMail.review,
-      groups: Group.where(active: true).order(:id).map do |group|
+      groups: groups.map do |group|
         { id: group.id, name: group.name, active: group.active }
-      end
+      end,
+      groups_next_cursor: groups_next_cursor
     }
   end
 
   def service_catalog
     ensure_group_service!
-    render json: { slas: Sla.order(:id).map { |sla| sla.attributes.slice('id', 'name', 'active', 'calendar_id') },
-                   calendars: Calendar.order(:id).map { |calendar|
-                     calendar.attributes.slice('id', 'name', 'active', 'timezone', 'business_hours', 'public_holidays')
-                   } }
+    query = params || {}
+    slas, slas_next_cursor = paginate_by_id(
+      Sla,
+      after_id: present_param(query[:slas_after]) || present_param(query[:sla_after]),
+      limit: present_param(query[:slas_limit]) || present_param(query[:sla_limit]) || present_param(query[:limit]),
+      label: 'SLA'
+    )
+    calendars, calendars_next_cursor = paginate_by_id(
+      Calendar,
+      after_id: present_param(query[:calendars_after]) || present_param(query[:calendar_after]),
+      limit: present_param(query[:calendars_limit]) || present_param(query[:calendar_limit]) ||
+        present_param(query[:limit]),
+      label: 'calendar'
+    )
+    render json: {
+      slas: slas.map { |sla| sla.attributes.slice('id', 'name', 'active', 'calendar_id') },
+      slas_next_cursor: slas_next_cursor,
+      calendars: calendars.map do |calendar|
+        calendar.attributes.slice('id', 'name', 'active', 'timezone', 'business_hours', 'public_holidays')
+      end,
+      calendars_next_cursor: calendars_next_cursor
+    }
   end
 
   def privacy_operation
@@ -70,7 +96,16 @@ class Api::V1::WasalxController < ApplicationController
         'wasalx_ratings' => Wasalx::PortalRating.export(ticket.id)
       )
     when 'READ_ARTICLES'
-      render json: Ticket::Article.where(ticket_id: id).order(:id).map(&:attributes_with_association_names)
+      articles, next_cursor = paginate_by_id(
+        Ticket::Article.where(ticket_id: id),
+        after_id: present_param(params[:after_id]) || present_param(params[:cursor]),
+        limit: present_param(params[:limit]),
+        label: 'article'
+      )
+      if next_cursor && respond_to?(:response) && response.respond_to?(:set_header)
+        response.set_header('X-Wasalx-Next-Cursor', next_cursor)
+      end
+      render json: articles.map(&:attributes_with_association_names)
     when 'CREATE_USER_TASK'
       # The native task itself stores the source receipt. A lost HTTP response
       # cannot create a second destructive task with the same admitted target.
@@ -356,7 +391,8 @@ class Api::V1::WasalxController < ApplicationController
   end
 
   def group_workspace_ticket_groups
-    render json: group_workspace_service.ticket_groups
+    query = params || {}
+    render json: group_workspace_service.ticket_groups(limit: query[:limit], after: query[:after])
   end
 
   def group_workspace_create_ticket

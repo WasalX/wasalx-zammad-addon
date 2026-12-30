@@ -294,18 +294,72 @@ class Ticket
   end
 end
 
+class FakeRelation
+  include Enumerable
+
+  def initialize(rows)
+    @rows = Array(rows)
+  end
+
+  def each(&block)
+    @rows.each(&block)
+  end
+
+  def order(column)
+    FakeRelation.new(@rows.sort_by { |row| row_value(row, column) })
+  end
+
+  def where(condition, *args)
+    if condition == 'id > ?'
+      cursor = Integer(args.fetch(0).to_s, 10)
+      return FakeRelation.new(@rows.select { |row| row_value(row, :id) > cursor })
+    end
+    raise ArgumentError, "Unsupported where condition: #{condition.inspect}"
+  end
+
+  def limit(count)
+    FakeRelation.new(@rows.first(count))
+  end
+
+  def to_a
+    @rows.dup
+  end
+
+  private
+
+  def row_value(row, column)
+    row.respond_to?(column) ? row.public_send(column) : row.attributes.fetch(column.to_s)
+  end
+end
+
 class Group
   class << self
-    attr_accessor :record
+    attr_accessor :record, :records
 
     def find_by(id:, active:)
       record if active && record&.id.to_s == id.to_s
+    end
+
+    def where(active: nil, id: nil)
+      list = Array(records || [record].compact)
+      list = list.select { |item| item.active == active } unless active.nil?
+      unless id.nil?
+        ids = Array(id).map(&:to_i)
+        list = list.select { |item| ids.include?(item.id.to_i) }
+      end
+      FakeRelation.new(list)
     end
   end
 end
 
 class Sla
-  def self.order(_column) = []
+  class << self
+    attr_accessor :records
+
+    def order(column)
+      FakeRelation.new(records || []).order(column)
+    end
+  end
 end
 
 class Calendar
@@ -313,7 +367,7 @@ class Calendar
     attr_accessor :records
 
     def order(column)
-      records.sort_by { |record| record.attributes.fetch(column.to_s) }
+      FakeRelation.new(records || []).order(column)
     end
   end
 end
@@ -2418,13 +2472,217 @@ class ZammadAgentPanelContractTest < Minitest::Test
     }
     second = first.merge('id' => 2, 'name' => 'Without holidays', 'public_holidays' => {})
     record = Struct.new(:attributes)
+    Sla.records = []
     Calendar.records = [second, first].map { |entry| record.new(entry.merge('default' => false)) }
     controller = Api::V1::WasalxController.new
     controller.define_singleton_method(:ensure_group_service!) { true }
 
     controller.service_catalog
 
-    assert_equal({ slas: [], calendars: [first, second] }, controller.rendered)
+    assert_equal({ slas: [], slas_next_cursor: nil, calendars: [first, second], calendars_next_cursor: nil },
+                 controller.rendered)
+  end
+
+  def test_service_catalog_paginates_slas_and_calendars_with_strict_bounds
+    record = Struct.new(:attributes)
+    Sla.records = (1..105).map do |id|
+      record.new({ 'id' => id, 'name' => "SLA #{id}", 'active' => true, 'calendar_id' => 1 })
+    end
+    Calendar.records = (1..4).map do |id|
+      record.new({ 'id' => id, 'name' => "Cal #{id}", 'active' => true, 'timezone' => 'UTC',
+                   'business_hours' => {}, 'public_holidays' => {} })
+    end
+    controller = Api::V1::WasalxController.new
+    controller.define_singleton_method(:ensure_group_service!) { true }
+
+    # Default page size caps at 100 and returns next cursor when more rows exist.
+    controller.params = {}
+    controller.service_catalog
+    assert_equal 100, controller.rendered.fetch(:slas).length
+    assert_equal '100', controller.rendered.fetch(:slas_next_cursor)
+    assert_equal [1, 2, 3, 4], controller.rendered.fetch(:calendars).map { |entry| entry.fetch('id') }
+    assert_nil controller.rendered.fetch(:calendars_next_cursor)
+
+    # Cursor continuation fetches the remainder cleanly.
+    controller.params = { slas_after: '100', slas_limit: '10', calendars_after: '2', calendars_limit: '1' }
+    controller.service_catalog
+    assert_equal [101, 102, 103, 104, 105], controller.rendered.fetch(:slas).map { |entry| entry.fetch('id') }
+    assert_nil controller.rendered.fetch(:slas_next_cursor)
+    assert_equal [3], controller.rendered.fetch(:calendars).map { |entry| entry.fetch('id') }
+    assert_equal '3', controller.rendered.fetch(:calendars_next_cursor)
+
+    # Invalid limits and cursors fail closed with BadRequest.
+    [
+      { slas_limit: '0' },
+      { slas_limit: '101' },
+      { slas_limit: 'abc' },
+      { slas_after: '0' },
+      { slas_after: '-1' },
+      { calendars_limit: '101' },
+      { calendars_after: 'not-an-id' }
+    ].each do |bad_params|
+      controller.params = bad_params
+      assert_raises(ActionController::BadRequest) { controller.service_catalog }
+    end
+  ensure
+    Sla.records = []
+    Calendar.records = []
+  end
+
+  def test_service_readiness_paginates_active_groups_with_strict_bounds
+    group_struct = Struct.new(:id, :name, :active)
+    Group.records = (1..105).map { |id| group_struct.new(id, "Group #{id}", id != 50) }
+    controller = Api::V1::WasalxController.new
+    controller.define_singleton_method(:ensure_group_service!) { true }
+
+    installed_pkg = Module.new do
+      def self.verify! = { 'package_version' => '0.5.111', 'native_package_sha256' => 'a' * 64 }
+    end
+    portal_mail = Module.new do
+      def self.review = { status: 'ok' }
+    end
+    setting_stub = Module.new do
+      def self.get(key)
+        return {} if key == 'auth_openid_connect_credentials'
+        key == 'auth_openid_connect'
+      end
+    end
+    wasalx_installed_orig = Wasalx.const_defined?(:InstalledPackage) ? Wasalx::InstalledPackage : nil
+    wasalx_mail_orig = Wasalx.const_defined?(:PortalMail) ? Wasalx::PortalMail : nil
+    setting_orig = Object.const_defined?(:Setting) ? Setting : nil
+    Wasalx.send(:remove_const, :InstalledPackage) if wasalx_installed_orig
+    Wasalx.const_set(:InstalledPackage, installed_pkg)
+    Wasalx.send(:remove_const, :PortalMail) if wasalx_mail_orig
+    Wasalx.const_set(:PortalMail, portal_mail)
+    Object.send(:remove_const, :Setting) if setting_orig
+    Object.const_set(:Setting, setting_stub)
+
+    controller.params = {}
+    controller.service_readiness
+    assert_equal 100, controller.rendered.fetch(:groups).length
+    refute_includes controller.rendered.fetch(:groups).map { |g| g[:id] }, 50
+    assert_equal '101', controller.rendered.fetch(:groups_next_cursor)
+
+    controller.params = { groups_after: '101', groups_limit: '2' }
+    controller.service_readiness
+    assert_equal [102, 103], controller.rendered.fetch(:groups).map { |g| g[:id] }
+    assert_equal '103', controller.rendered.fetch(:groups_next_cursor)
+
+    controller.params = { groups_after: '103', groups_limit: '10' }
+    controller.service_readiness
+    assert_equal [104, 105], controller.rendered.fetch(:groups).map { |g| g[:id] }
+    assert_nil controller.rendered.fetch(:groups_next_cursor)
+
+    [{ groups_limit: '0' }, { groups_limit: '101' }, { groups_after: 'bad' }].each do |bad|
+      controller.params = bad
+      assert_raises(ActionController::BadRequest) { controller.service_readiness }
+    end
+  ensure
+    Group.records = nil
+    Wasalx.send(:remove_const, :InstalledPackage) if Wasalx.const_defined?(:InstalledPackage)
+    Wasalx.const_set(:InstalledPackage, wasalx_installed_orig) if wasalx_installed_orig
+    Wasalx.send(:remove_const, :PortalMail) if Wasalx.const_defined?(:PortalMail)
+    Wasalx.const_set(:PortalMail, wasalx_mail_orig) if wasalx_mail_orig
+    Object.send(:remove_const, :Setting) if Object.const_defined?(:Setting)
+    Object.const_set(:Setting, setting_orig) if setting_orig
+  end
+
+  def test_privacy_read_articles_paginates_within_bounds_and_preserves_admission_contract
+    article_struct = Struct.new(:id, :ticket_id, :body) do
+      def attributes_with_association_names
+        { 'id' => id, 'ticket_id' => ticket_id, 'body' => body }
+      end
+    end
+    articles = (1..105).map { |id| article_struct.new(id, 42, "Article #{id}") }
+    controller = Api::V1::WasalxController.new
+    headers = {}
+    response_stub = Object.new
+    response_stub.define_singleton_method(:set_header) { |name, value| headers[name] = value }
+    controller.define_singleton_method(:response) { response_stub }
+
+    params_class = Class.new(Hash) do
+      def permit(*keys)
+        keys.each_with_object({}) do |key, out|
+          out[key.to_s] = self[key] if key?(key)
+          out[key.to_s] = self[key.to_s] if key?(key.to_s)
+        end
+      end
+    end
+    base_params = {
+      job_id: '10000000-0000-4000-8000-000000000001',
+      lease_id: '20000000-0000-4000-8000-000000000002',
+      fencing_token: 1,
+      operation: 'READ_ARTICLES',
+      native_id: '42',
+      attempt: 0
+    }
+    admission_payloads = []
+    client_post_orig = Wasalx::Client.method(:post)
+    service_id_orig = Wasalx.const_defined?(:ServiceIdentity) ? Wasalx::ServiceIdentity : nil
+    service_id_stub = Module.new { def self.authorize!(_user, _token, _scope) = true }
+    Wasalx.send(:remove_const, :ServiceIdentity) if service_id_orig
+    Wasalx.const_set(:ServiceIdentity, service_id_stub)
+    Wasalx::Client.define_singleton_method(:post) do |path, payload, scope: nil, actor: nil|
+      admission_payloads << [path, payload, scope]
+      {
+        'allowed' => true,
+        'tenant_id' => ENV.fetch('WASALX_TENANT_ID'),
+        'instance_id' => ENV.fetch('WASALX_ZAMMAD_INSTANCE_ID'),
+        'job_id' => payload['job_id'],
+        'operation' => payload['operation'],
+        'native_id' => payload['native_id']
+      }
+    end
+    article_where_orig = Ticket::Article.method(:where) if Ticket::Article.respond_to?(:where)
+    Ticket::Article.define_singleton_method(:where) do |ticket_id:|
+      FakeRelation.new(articles.select { |item| item.ticket_id == ticket_id.to_i })
+    end
+
+    # Page 1 caps at 100, sets X-Wasalx-Next-Cursor, and keeps admission payload clean.
+    headers.clear
+    controller.params = params_class[base_params.merge(limit: '100')]
+    controller.privacy_operation
+    assert_equal 100, controller.rendered.length
+    assert_equal '100', headers['X-Wasalx-Next-Cursor']
+    refute admission_payloads.last[1].key?('limit')
+    refute admission_payloads.last[1].key?('after_id')
+
+    # Page 2 continues from after_id=100 and omits X-Wasalx-Next-Cursor on final page.
+    headers.clear
+    controller.params = params_class[base_params.merge(after_id: '100', limit: '10')]
+    controller.privacy_operation
+    assert_equal [101, 102, 103, 104, 105], controller.rendered.map { |entry| entry.fetch('id') }
+    assert_nil headers['X-Wasalx-Next-Cursor']
+
+    # Invalid pagination bounds fail closed with BadRequest.
+    [{ limit: '0' }, { limit: '101' }, { after_id: '0' }, { cursor: 'bad' }].each do |bad|
+      controller.params = params_class[base_params.merge(bad)]
+      assert_raises(ActionController::BadRequest) { controller.privacy_operation }
+    end
+  ensure
+    Wasalx::Client.define_singleton_method(:post, client_post_orig) if client_post_orig
+    if article_where_orig
+      Ticket::Article.define_singleton_method(:where, article_where_orig)
+    elsif Ticket::Article.respond_to?(:where)
+      Ticket::Article.singleton_class.send(:remove_method, :where)
+    end
+    Wasalx.send(:remove_const, :ServiceIdentity) if Wasalx.const_defined?(:ServiceIdentity)
+    Wasalx.const_set(:ServiceIdentity, service_id_orig) if service_id_orig
+  end
+
+  def test_group_workspace_ticket_groups_paginates_with_strict_bounds
+    group_struct = Struct.new(:id, :name, :active)
+    Group.records = (1..5).map { |id| group_struct.new(id, "Team #{id}", true) }
+    actor = FakeUser.new(%w[ticket.agent], 77, [1, 2, 3, 4, 5])
+    User.records[actor.id] = actor
+    service = Wasalx::GroupWorkspace.new(actor: actor)
+
+    assert_equal [{ id: '1', name: 'Team 1' }, { id: '2', name: 'Team 2' }], service.ticket_groups(limit: '2')
+    assert_equal [{ id: '3', name: 'Team 3' }, { id: '4', name: 'Team 4' }], service.ticket_groups(limit: '2', after: '2')
+    assert_raises(ActionController::BadRequest) { service.ticket_groups(limit: '101') }
+    assert_raises(ActionController::BadRequest) { service.ticket_groups(after: '0') }
+  ensure
+    Group.records = nil
   end
 
   def test_rating_answer_requires_the_service_identity_and_reports_only_capture
