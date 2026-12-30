@@ -72,10 +72,11 @@ module Wasalx
     # from their legacy team_ids field. A reduced legacy receipt is surfaced as
     # PARTIAL on replay so it cannot stay silently settled.
     def self.normalized_result(result, requested)
-      return result if result.is_a?(Hash) && result['requested_team_ids']
+      return result if result.is_a?(Hash) && (result.key?('requested_team_ids') || result.key?(:requested_team_ids))
 
       requested_team_ids = requested.map { |team| team['team_id'] }.sort
-      applied_team_ids = Array(result['team_ids']).map(&:to_s).sort
+      legacy_team_ids = result.is_a?(Hash) ? (result['team_ids'] || result[:team_ids]) : nil
+      applied_team_ids = Array(legacy_team_ids).map(&:to_s).sort
       missing_team_ids = requested_team_ids - applied_team_ids
       {
         'state' => missing_team_ids.empty? ? 'APPLIED' : 'PARTIAL',

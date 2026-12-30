@@ -124,13 +124,14 @@ class InvitedTeamsContract < Minitest::Test
   end
 
   def test_a_legacy_reduced_receipt_is_reported_as_partial_on_replay
+    requested = payload(teams: [{ 'team_id' => '1', 'access' => REPLY }, { 'team_id' => '2', 'access' => REPLY }])
     WasalxAdminOperation.create!(operation_id: INVITATION, portal_user_id: MEMBER, native_user_id: 12,
                                  kind: Wasalx::InvitedTeams::KIND, target_id: nil,
-                                 request_sha256: Wasalx::ServiceIdentity.digest(payload.slice('user_id', 'invitation_id', 'teams')),
+                                 request_sha256: Wasalx::ServiceIdentity.digest(requested.slice('user_id', 'invitation_id', 'teams')),
                                  result: { 'state' => 'APPLIED', 'team_ids' => ['1'] })
     assert_equal({ 'state' => 'PARTIAL', 'requested_team_ids' => ['1', '2'],
                    'applied_team_ids' => ['1'], 'missing_team_ids' => ['2'], 'team_ids' => ['1'] },
-                  grant(teams: [{ 'team_id' => '1', 'access' => REPLY }, { 'team_id' => '2', 'access' => REPLY }]))
+                  grant(teams: requested['teams']))
   end
 
   def test_a_missing_or_turned_off_team_is_left_out_and_the_rest_is_given
