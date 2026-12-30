@@ -311,7 +311,7 @@ class FakeRelation
 
   def where(condition, *args)
     if condition == 'id > ?'
-      cursor = Integer(args.fetch(0), 10)
+      cursor = Integer(args.fetch(0).to_s, 10)
       return FakeRelation.new(@rows.select { |row| row_value(row, :id) > cursor })
     end
     raise ArgumentError, "Unsupported where condition: #{condition.inspect}"
@@ -2674,6 +2674,7 @@ class ZammadAgentPanelContractTest < Minitest::Test
     group_struct = Struct.new(:id, :name, :active)
     Group.records = (1..5).map { |id| group_struct.new(id, "Team #{id}", true) }
     actor = FakeUser.new(%w[ticket.agent], 77, [1, 2, 3, 4, 5])
+    User.records[actor.id] = actor
     service = Wasalx::GroupWorkspace.new(actor: actor)
 
     assert_equal [{ id: '1', name: 'Team 1' }, { id: '2', name: 'Team 2' }], service.ticket_groups(limit: '2')
