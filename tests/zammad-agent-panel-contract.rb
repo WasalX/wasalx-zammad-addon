@@ -593,7 +593,8 @@ FakeTicket = Struct.new(
   :id, :number, :wasalx_reference, :wasalx_group_id, :wasalx_group_name,
   :wasalx_connection_id, :wasalx_provider, :wasalx_correlation_status,
   :wasalx_rule_version, :wasalx_delivery_status, :wasalx_bot_state, :wasalx_source_message_id,
-  :wasalx_latest_external_message_id, :updated_by_id, :articles, :screen, :group_id, :title,
+  :wasalx_latest_external_message_id, :wasalx_channel, :wasalx_conversation_id, :wasalx_message_id,
+  :updated_by_id, :articles, :screen, :group_id, :title,
   :wasalx_client_route_status, :customer_id, :wasalx_bot_conversation,
   keyword_init: true
 ) do
