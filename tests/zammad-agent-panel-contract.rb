@@ -247,6 +247,7 @@ end
 
 class Ticket
   attr_accessor :id, :number, :title, :group_id, :customer_id, :wasalx_connection_id,
+                :wasalx_channel, :wasalx_conversation_id, :wasalx_message_id,
                 :wasalx_group_id, :wasalx_group_name, :wasalx_provider,
                 :wasalx_source_message_id, :wasalx_latest_external_message_id,
                 :created_by_id, :updated_by_id, :screen, :wasalx_bot_conversation, :wasalx_bot_state

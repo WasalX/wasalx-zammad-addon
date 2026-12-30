@@ -364,6 +364,8 @@ test('Zammad package is installable and contains the thin runtime hook', async (
     'config/initializers/wasalx.rb',
     'config/routes/wasalx.rb',
     'db/addon/wasalx/202608090001_create_wasalx_channel.rb',
+    'db/addon/wasalx/202612300001_add_generic_handoff_attributes.rb',
+    'db/addon/wasalx/202612300002_materialize_generic_handoff_attributes.rb',
     'db/addon/wasalx/202608090002_add_wasalx_routing_attributes.rb',
     'db/addon/wasalx/202608150004_add_client_routing_attributes.rb',
     'db/addon/wasalx/202608200005_add_group_workspace_operation_key.rb',
@@ -547,6 +549,9 @@ test('runtime hook mirrors Zammad after-commit/job/service conventions without p
   assert.match(concern, /internal != false/)
   assert.match(concern, /wasalx_provider_origin\?/)
   assert.match(concern, /Sent from WhatsApp device/)
+  assert.match(deliver, /channel: ticket\.wasalx_channel/)
+  assert.match(deliver, /conversation_id: ticket\.wasalx_conversation_id/)
+  assert.match(deliver, /message_id: ticket\.wasalx_message_id/)
   assert.match(
     job,
     /retry_on Wasalx::Client::TemporaryRequestFailed, attempts: 4/,
@@ -1207,6 +1212,18 @@ test('migrations create the channel contract and upgrade-safe routing metadata',
     value,
     'db/addon/wasalx/202608230006_schedule_group_workspace_upload_cleanup.rb',
   )
+  const genericHandoffMigration = content(
+    value,
+    'db/addon/wasalx/202612300001_add_generic_handoff_attributes.rb',
+  )
+  const genericHandoffMaterialization = content(
+    value,
+    'db/addon/wasalx/202612300002_materialize_generic_handoff_attributes.rb',
+  )
+  assert.match(genericHandoffMigration, /wasalx_channel/u)
+  assert.match(genericHandoffMigration, /wasalx_conversation_id/u)
+  assert.match(genericHandoffMigration, /wasalx_message_id/u)
+  assert.match(genericHandoffMaterialization, /Ticket\.column_names/u)
   const modernDesktopMigration = content(
     value,
     'db/addon/wasalx/202608240008_enable_wasalx_modern_desktop_ui.rb',

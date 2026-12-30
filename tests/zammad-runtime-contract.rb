@@ -360,6 +360,7 @@ FakeAttachment = Struct.new(:id, :filename, :size, :preferences)
 class FakeTicket
   attr_reader :id, :updates
   attr_accessor :wasalx_connection_id, :wasalx_group_id, :wasalx_reference,
+                :wasalx_channel, :wasalx_conversation_id, :wasalx_message_id,
                 :wasalx_latest_external_message_id, :wasalx_client_routing_version_id,
                 :wasalx_client_id, :wasalx_client_route_status, :wasalx_client_route_matched_by,
                 :wasalx_assignment_revision, :wasalx_bot_state,
