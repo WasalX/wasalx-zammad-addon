@@ -53,11 +53,15 @@ module Wasalx
       raise Invalid
     end
 
-    def self.decode_envelope(body, timestamp, signature, secret:, tenant:, instance:, now:, purpose:, path:, operations:, upload:)
+    def self.verify_signature!(body, timestamp, signature, secret:, purpose:, path:, now: Time.now.to_i)
       raise Invalid unless body.bytesize <= 65_536 && timestamp.match?(/\A[0-9]{10}\z/) &&
                            now - timestamp.to_i <= 30 && timestamp.to_i <= now + 5
       expected = OpenSSL::HMAC.hexdigest('SHA256', secret, "#{purpose}\nPOST\n#{path}\n#{timestamp}\n#{body}")
       raise Invalid unless signature.match?(/\A[a-f0-9]{64}\z/) && OpenSSL.fixed_length_secure_compare(signature, expected)
+    end
+
+    def self.decode_envelope(body, timestamp, signature, secret:, tenant:, instance:, now:, purpose:, path:, operations:, upload:)
+      verify_signature!(body, timestamp, signature, secret: secret, purpose: purpose, path: path, now: now)
       value = JSON.parse(body)
       keys!(value, %w[purpose tenant_id instance_id source actor assurance operation input] + (upload ? ['file'] : []))
       raise Invalid unless value['purpose'] == purpose && value['tenant_id'] == tenant && value['instance_id'] == instance &&

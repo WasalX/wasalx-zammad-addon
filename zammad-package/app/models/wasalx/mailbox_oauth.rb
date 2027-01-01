@@ -46,7 +46,7 @@ module Wasalx
       @broker = broker
       @protocol = protocol
       @channel_id = channel.id
-      @binding = binding_for(channel)
+      @binding = self.class.target_for(channel, @protocol).first
     end
 
     def transport(options)
@@ -83,19 +83,23 @@ module Wasalx
       # sender change while the broker was obtaining a credential.
       Channel.uncached do
         channel = Channel.find(@channel_id)
-        raise Unavailable unless binding_for(channel) == @binding
+        raise Unavailable unless self.class.target_for(channel, @protocol).first == @binding
 
         channel
       end
     end
 
-    def binding_for(channel)
+    # Read the team once so the returned version describes the same authorized sender.
+    def self.target_for(channel, protocol)
+      raise Unavailable unless %w[imap smtp].include?(protocol)
+
       raise Unavailable unless channel.area == 'Email::Account' && channel.active == true &&
                                channel.preferences.dig('wasalx_mail_verification', 'state') == 'VERIFIED'
 
       # Use the same rows for sender authorization and versioning. A second
       # address would make this single-account binding ambiguous.
-      sender = Group.where(id: channel.group_id, active: true).pick(:email_address_id)
+      group = Group.find_by!(id: channel.group_id, active: true)
+      sender = group.email_address_id
       addresses = PortalMailboxAdministration.address_rows(channel, limit: 2)
       address_id, address, _name, active = addresses.first
       raise Unavailable unless sender && addresses.one? && address_id == sender && active == true
@@ -103,8 +107,8 @@ module Wasalx
                                address.match?(/\A[^[:space:][:cntrl:]<>@]+@[^[:space:][:cntrl:]<>@]+\z/)
 
       provider = channel.options.fetch(:wasalx_oauth_provider)
-      expected = self.class.options(provider, address)
-      raise Unavailable unless channel.options.deep_stringify_keys == expected.deep_stringify_keys
+      expected = options(provider, address)
+      raise Unavailable unless channel.options.deep_stringify_keys.eql?(expected.deep_stringify_keys)
 
       PortalMailboxAdministration.assert_allowed_hosts!(*HOSTS.fetch(provider))
       tenant = ENV.fetch('WASALX_TENANT_ID')
@@ -115,12 +119,13 @@ module Wasalx
       revision = PortalMailboxAdministration.version_for(channel, sender, addresses)
       raise Unavailable unless channel.preferences.dig('wasalx_mail_verification', 'version') == revision
 
-      {
+      binding = {
         'tenant_id' => tenant, 'instance_id' => instance,
         'mailbox_id' => channel.id.to_s, 'team_id' => channel.group_id.to_s,
         'configuration_revision' => revision,
-        'mailbox_address' => address, 'provider' => provider, 'protocol' => @protocol
+        'mailbox_address' => address, 'provider' => provider, 'protocol' => protocol
       }.transform_values { |value| value.dup.freeze }.freeze
+      [binding, group]
     end
   end
 end

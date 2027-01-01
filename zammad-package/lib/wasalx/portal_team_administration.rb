@@ -94,22 +94,22 @@ module Wasalx
       UserGroup.where(user_id: user.id, group_id: group.id).order(:access).pluck(:access)
     end
 
-    def version(group)
+    def self.version(group)
       digest_version([group.id, group.name, group.note, group.active, group.updated_at.utc.iso8601(6)])
     end
 
     def member_version(user, group)
       roles = user.role_ids.sort
       inherited = RoleGroup.where(group_id: group.id, role_id: roles).order(:role_id, :access).pluck(:role_id, :access)
-      digest_version([version(group), user.id, user.active, roles, self.class.saved_map(user), inherited])
+      self.class.digest_version([self.class.version(group), user.id, user.active, roles, self.class.saved_map(user), inherited])
     end
 
-    def digest_version(value)
+    def self.digest_version(value)
       OpenSSL::HMAC.hexdigest('SHA256', ENV.fetch('WASALX_SERVICE_JWT_SECRET'), JSON.generate(value))
     end
 
     def summary(group)
-      { id: group.id.to_s, name: group.name, note: group.note.to_s, active: group.active, version: version(group) }
+      { id: group.id.to_s, name: group.name, note: group.note.to_s, active: group.active, version: self.class.version(group) }
     end
 
     def detail(group)
@@ -153,7 +153,7 @@ module Wasalx
           next receipt.result
         end
         group = team_id ? Group.lock.find(team_id) : nil
-        raise Conflict if group && @kind != 'TEAM_GRANT_SAVE' && @input['expected_version'] != version(group)
+        raise Conflict if group && @kind != 'TEAM_GRANT_SAVE' && @input['expected_version'] != self.class.version(group)
         if @kind == 'TEAM_GRANT_SAVE'
           @actor.permissions!('admin.user')
           member_id = uuid!(@input['member_id'])

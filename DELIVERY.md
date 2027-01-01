@@ -42,6 +42,12 @@ A trusted caller must supply an authorized channel and an in-process callable. [
 
 The callable defines no HTTP API. Connecting a broker requires authenticated, request-bound service authorization and verified HTTPS. The general control client also permits HTTP, which is unsuitable for token delivery. Keep native `options.auth`, passwords and refresh tokens out of this configuration. Both destinations must pass `WASALX_MAIL_ALLOWED_HOSTS` and the fixed [Google Workspace](https://support.google.com/a/answer/9003945) or [Microsoft 365](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/pop3-and-imap4/pop3-and-imap4) transport profile. The drivers use verified TLS on IMAP 993 and mandatory STARTTLS on SMTP 587.
 
+### Signed mailbox target confirmation
+
+The broker can read [`POST /api/v1/wasalx/mailbox-oauth/target`](zammad-package/app/controllers/api/v1/wasalx_mailbox_oauth_targets_controller.rb) over HTTPS with the bound runtime API token. Sign the purpose `wasalx.mailbox-oauth-target.v1`, `POST`, exact path, Unix timestamp in seconds and raw JSON bytes joined by LF using HMAC-SHA256 and the current service JWT secret. Send the timestamp and lowercase hex digest in `X-Wasalx-Timestamp` and `X-Wasalx-Signature`. The workspace window allows 30 seconds past and 5 seconds future.
+
+Send only `purpose`, `tenant_id`, `instance_id`, `actor` (portal `user_id`, decimal string `native_user_id`, integer `revision`), decimal string `mailbox_id` and `protocol` (`imap` or `smtp`). The [contract](tests/zammad-mailbox-oauth-target-contract.rb) requires an active owner with current native management rights and a verified, active sender. The response contains only the driver binding, applied actor and managed team with its `TEAM_SHOW` version. Never log or cache either body. This read cannot verify or activate a draft or release credentials.
+
 ## Portal inbox compatibility
 
 [`CONVERSATION_LIST`](zammad-package/lib/wasalx/portal_conversations.rb) accepts an optional `channel` key matching `^[A-Z][A-Z0-9_]{0,63}$`. Omit it for all channels. It intersects with `kind` and the other filters before pagination and open-view counts. Keep the same filters when following a cursor.
