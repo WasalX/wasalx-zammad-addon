@@ -173,6 +173,34 @@ describe('WasalX neutral text replies', () => {
     ).toEqual([])
   })
 
+  test('does not infer public or private comment replies from a complete handoff', async () => {
+    const current = ticket({
+      ...handoff,
+      wasalx_channel: 'SOCIAL',
+      wasalx_group_id: 'chat-1',
+      wasalx_message_id: 'comment-1',
+      wasalx_direct_text_reply: true,
+    })
+    const request = serve({
+      ticket_id: 42,
+      connection_id: wasalx_connection_id,
+      channel: 'SOCIAL',
+      conversation_id: 'chat-1',
+      group_id: 'chat-1',
+      available: true,
+      keep_open: false,
+    })
+    const article = {
+      ...customerMessage,
+      preferences: { kind: 'PUBLIC_COMMENT', direct_text_reply: true },
+    }
+    expect(plugin.addActions(current, article)).toEqual([])
+    await flushPromises()
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(plugin.addTypes(current)).toEqual([])
+    expect(plugin.addActions(current, article)).toEqual([])
+  })
+
   test.each([
     { direct_text_reply: false },
     { direct_text_reply: 'true' },
