@@ -9,6 +9,7 @@ module Wasalx
   class PortalMailboxAdministration
     class Conflict < StandardError; end
     class StorageError < StandardError; end
+    ADDRESS_FIELDS = %i[id email name active].freeze
     WRITES = %w[MAILBOX_CREATE MAILBOX_SAVE MAILBOX_VERIFY_START MAILBOX_VERIFY_RECHECK MAILBOX_ACTIVATE MAILBOX_PAUSE
                 MAILBOX_SIGNATURE_SAVE].freeze
 
@@ -26,12 +27,12 @@ module Wasalx
         rows = Channel.where(area: 'Email::Account').order(:id)
         rows = rows.where('id > ?', id!(@input['before'])) if @input['before']
         page = rows.limit(101).to_a
-        { items: page.first(100).map { |row| show(row) }, next_cursor: page.length > 100 ? page[99].id.to_s : nil,
+        { items: project(page.first(100)), next_cursor: page.length > 100 ? page[99].id.to_s : nil,
           mail_ready: PortalMail.review[:ready] == true,
           can_create: ENV.fetch('WASALX_MAIL_ALLOWED_HOSTS', '').split(',').any? { |host| host.strip.present? } }
       when 'MAILBOX_SHOW', 'MAILBOX_VERIFY_STATUS'
         keys!(%w[mailbox_id operation_id])
-        show(channel!)
+        project([channel!]).first
       when 'MAILBOX_SIGNATURE_SHOW'
         keys!(%w[team_id]); @actor.permissions!('admin.group')
         group = Group.find(id!(@input['team_id']))
@@ -63,7 +64,7 @@ module Wasalx
     def self.address_rows(channel, limit: nil)
       rows = EmailAddress.where(channel_id: channel.id).order(:id)
       rows = rows.limit(limit) if limit
-      rows.pluck(:id, :email, :name, :active)
+      rows.pluck(*ADDRESS_FIELDS)
     end
 
     def self.version(channel)
@@ -99,7 +100,8 @@ module Wasalx
     end
 
     def self.editable?(channel)
-      channel.options.dig(:inbound, :adapter).to_s.downcase == 'imap' &&
+      !MailboxOauth.profile?(channel.options) &&
+        channel.options.dig(:inbound, :adapter).to_s.downcase == 'imap' &&
         channel.options.dig(:outbound, :adapter).to_s.downcase == 'smtp' &&
         channel.options.dig(:auth, :type).blank? &&
         channel.options.dig(:inbound, :options, :auth_type).to_s.upcase != 'XOAUTH2' &&
@@ -115,14 +117,14 @@ module Wasalx
                                  (outbound[:ssl] == true || outbound[:wasalx_require_starttls] == true) &&
                                  outbound[:openssl_verify_mode].to_s == 'peer'
 
-      assert_allowed_hosts!(inbound[:host], outbound[:host])
+      raise ArgumentError unless hosts_allowed?(inbound[:host], outbound[:host])
     end
 
-    def self.assert_allowed_hosts!(*hosts)
+    def self.hosts_allowed?(*hosts)
       allowed = ENV.fetch('WASALX_MAIL_ALLOWED_HOSTS', '').split(',').map { |host|
         host.strip.downcase
       }.reject(&:empty?)
-      raise ArgumentError unless hosts.all? { |host| allowed.include?(host.to_s.downcase) }
+      hosts.all? { |host| allowed.include?(host.to_s.downcase) }
     end
 
     private
@@ -162,24 +164,40 @@ module Wasalx
       Channel.find_by!(id: id!(@input['mailbox_id']), area: 'Email::Account')
     end
 
-    def show(channel)
-      inbound = channel.options.dig(:inbound, :options) || {}
-      outbound = channel.options.dig(:outbound, :options) || {}
-      address = EmailAddress.where(channel_id: channel.id).order(:id).first
+    # Use the same ordered snapshot for the displayed address, OAuth marker and revision.
+    def project(channels)
+      groups = Group.where(id: channels.map(&:group_id)).to_h { |group| [group.id, group] }
+      addresses = Hash.new { |rows, id| rows[id] = [] }
+      EmailAddress.where(channel_id: channels.map(&:id)).order(:id).pluck(:channel_id, *ADDRESS_FIELDS).each do |id, *row|
+        addresses[id] << row
+      end
+      channels.map { |channel| show(channel, groups[channel.group_id], addresses[channel.id]) }
+    end
+
+    def show(channel, group, addresses)
+      _id, email, name, active = addresses.first
+      options = channel.options
+      if MailboxOauth.profile?(options)
+        provider = MailboxOauth.provider_for(options, email) if group&.active == true && addresses.one? && active == true
+        # Never reflect fields from a malformed or disallowed OAuth profile.
+        options = {} unless provider
+      end
+      inbound = options.dig(:inbound, :options) || {}
+      outbound = options.dig(:outbound, :options) || {}
       verification = channel.preferences['wasalx_mail_verification'] || {}
       state = %w[QUEUED SENDING
                  AWAITING].include?(verification['state']) ? 'RUNNING' : verification.fetch('state', 'NOT_VERIFIED')
-      {
+      result = {
         id: channel.id.to_s, active: channel.active, editable: self.class.editable?(channel),
-        version: self.class.version(channel),
-        team_name: Group.find_by(id: channel.group_id)&.name,
+        version: self.class.version_for(channel, group&.email_address_id, addresses),
+        team_name: group&.name,
         inbound_credential_configured: inbound[:password].present?,
         outbound_credential_configured: outbound[:password].present?,
         verification: state, verification_operation_id: verification['operation_id'],
         verification_version: verification['version'],
         verification_completed_at: state == 'VERIFIED' ? verification['checked_at'] : nil,
         config: {
-          email: address&.email.to_s, name: address&.name.to_s, team_id: channel.group_id.to_s,
+          email: email.to_s, name: name.to_s, team_id: channel.group_id.to_s,
           inbound: {
             host: inbound[:host].to_s, port: inbound[:port].to_i, user: inbound[:user].to_s,
             folder: inbound[:folder].presence || 'INBOX', security: inbound[:ssl] == 'starttls' ? 'STARTTLS' : 'TLS'
@@ -190,6 +208,8 @@ module Wasalx
           }
         }
       }
+      result[:oauth_provider] = provider if provider && %w[MAILBOX_SHOW MAILBOX_LIST].include?(@kind)
+      result
     end
 
     def lock!(operation)
@@ -282,10 +302,19 @@ module Wasalx
 
     def configuration
       config = @input['config']
-      raise ArgumentError unless config.is_a?(Hash) && config.keys.sort == %w[email inbound name outbound team_id]
+      raise ArgumentError unless config.is_a?(Hash)
 
       address = text!(config['email'], 320).downcase
-      raise ArgumentError unless address.match?(/\A[^\s<>@]+@[^\s<>@]+\z/)
+      if config.key?('oauth_provider')
+        raise ArgumentError unless @kind == 'MAILBOX_CREATE' && !@input.key?('credentials') &&
+                                   config.keys.sort == %w[email name oauth_provider team_id] &&
+                                   MailboxOauth.allowed?(config['oauth_provider'], address)
+
+        @actor.permissions!('admin.group')
+      else
+        raise ArgumentError unless config.keys.sort == %w[email inbound name outbound team_id] &&
+                                   address.match?(/\A[^\s<>@]+@[^\s<>@]+\z/)
+      end
 
       name = text!(config['name'], 160)
       group = Group.lock.find(id!(config['team_id']))
@@ -336,8 +365,13 @@ module Wasalx
       raise ArgumentError unless credentials.is_a?(Hash) && (credentials.keys - %w[inbound outbound]).empty?
 
       config, email, name, group = configuration
-      options = { inbound: transport(config['inbound'], 'inbound', channel&.options&.dig(:inbound)),
-                  outbound: transport(config['outbound'], 'outbound', channel&.options&.dig(:outbound)) }
+      provider = config['oauth_provider']
+      if provider
+        options = MailboxOauth.options(provider, email)
+      else
+        options = { inbound: transport(config['inbound'], 'inbound', channel&.options&.dig(:inbound)),
+                    outbound: transport(config['outbound'], 'outbound', channel&.options&.dig(:outbound)) }
+      end
       duplicate = Channel.where(area: 'Email::Account').where.not(id: channel&.id).any? do |other|
         inbound = other.options.dig(:inbound, :options) || {}
         inbound.values_at(:host, :user, :folder) == options[:inbound][:options].values_at(:host, :user, :folder)
@@ -348,7 +382,7 @@ module Wasalx
 
       channel ||= Channel.new(area: 'Email::Account', active: false, created_by_id: @actor.id)
       channel.assign_attributes(group: group, options: options, updated_by_id: @actor.id)
-      self.class.assert_transport!(channel)
+      self.class.assert_transport!(channel) unless provider
       channel.preferences['wasalx_mail_revision'] = channel.preferences.fetch('wasalx_mail_revision', 0).to_i + 1
       channel.preferences['wasalx_mail_verification'] = { 'state' => 'NOT_VERIFIED' }
       channel.save!
