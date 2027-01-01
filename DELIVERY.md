@@ -48,6 +48,14 @@ The callable defines no HTTP API. Connecting a broker requires authenticated, re
 
 Rows include `channel` when known. Explicit `wasalx_channel` keys are trimmed and uppercased. Legacy WhatsApp cases and authorized group chats use `WHATSAPP`, and native email cases use `EMAIL`. A generic handoff keeps `kind: "other"` even when its first article is email. Unknown or malformed channel metadata is omitted. Upgrade the add-on before sending the new filter because older packages reject unknown keys.
 
+## Private WhatsApp ratings
+
+Upgrade the platform API and delivery workers to the [rating v1 contract](https://github.com/WasalX/wasalx-platform/blob/main/docs/portal-operations.md#customer-rating-delivery), including terminal-only `rating_invalidated` support, first. An older API could ignore this flag and send an invalidated question. Pause new rating questions and verify that previously committed survey articles and native intents have settled before replacing the add-on. Restart all help desk workers together after applying the additive migration. Follow the same pause and drain order before a rollback. Older workers cannot enforce the window.
+
+Pending closes use the original UTC transition in the close key. A missing or invalid preview deadline skips the question. The rating row stores the destination digest and original millisecond deadline with the article ID, never a new deadline based on job time. Existing committed questions without proof fail closed. A ticket erasure removes the row, and exports omit these delivery fields.
+
+The platform checks the customer window at admission and dispatch. For a reserved question the rating row also retains the original connection, chat, actor and intent IDs. Reopening, changing closed states or changing recipients invalidates the question inside the native update. Communication sends the original reservation with top-level `rating_invalidated: true` for a terminal receipt, even if a later update supersedes the reopen. Retries keep the original article key and recover an existing receipt if admission already won. An accepted send cannot be recalled. Ordinary replies omit both rating fields.
+
 ## Releases and DEV promotion
 
 Raise `version` in [package-source.json](zammad-package/package-source.json) whenever packaged files change, so one version never has two digests.
