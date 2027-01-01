@@ -32,6 +32,16 @@ The Ruby contract tests need more than `pnpm install`:
 - The platform contracts that the `Fetch pinned platform test contracts` step in [CI](.github/workflows/ci.yml) downloads. Run that step's commands from the repository root. Git ignores the fetched files.
 - Optional: the upstream Zammad files from the next CI step, with `WASALX_TEST_NATIVE_ROOT` set to their folder. Without them, the membership contract skips its native transport case. CI always runs it.
 
+For the [mailbox OAuth contract](tests/zammad-mailbox-oauth-contract.rb), run the CI step that fetches the pinned Zammad and Mail transport sources, set `WASALX_TEST_NATIVE_ROOT` to the resulting directory, then run `ruby tests/zammad-mailbox-oauth-contract.rb`. The contract uses synthetic records and replaces the network clients.
+
+## Mailbox OAuth driver boundary
+
+The [IMAP](zammad-package/app/models/wasalx/mailbox_oauth_imap.rb) and [SMTP](zammad-package/app/models/wasalx/mailbox_oauth_smtp.rb) drivers are server-only subclasses. They have no registered channel adapter, broker endpoint, enrollment or activation path. Password mailboxes and their verification jobs continue using the existing drivers. Do not provision these adapter names on a live channel.
+
+A trusted caller must supply an authorized channel and an in-process callable. [MailboxOauth](zammad-package/app/models/wasalx/mailbox_oauth.rb) defines the Ruby contract. It binds the tenant, instance, mailbox, team, configuration version, address, provider and protocol, and rechecks the active verified team sender before and after obtaining a grant. Its version includes the selected sender, so any future activation must account for changes to that selection. The callable must independently verify the current grant, directory, account, client and protocol permissions. It returns only the exact binding, a transient access token and its UTC Unix millisecond expiry.
+
+The callable defines no HTTP API. Connecting a broker requires authenticated, request-bound service authorization and verified HTTPS. The general control client also permits HTTP, which is unsuitable for token delivery. Keep native `options.auth`, passwords and refresh tokens out of this configuration. Both destinations must pass `WASALX_MAIL_ALLOWED_HOSTS` and the fixed [Google Workspace](https://support.google.com/a/answer/9003945) or [Microsoft 365](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/pop3-and-imap4/pop3-and-imap4) transport profile. The drivers use verified TLS on IMAP 993 and mandatory STARTTLS on SMTP 587.
+
 ## Portal inbox compatibility
 
 [`CONVERSATION_LIST`](zammad-package/lib/wasalx/portal_conversations.rb) accepts an optional `channel` key matching `^[A-Z][A-Z0-9_]{0,63}$`. Omit it for all channels. It intersects with `kind` and the other filters before pagination and open-view counts. Keep the same filters when following a cursor.
