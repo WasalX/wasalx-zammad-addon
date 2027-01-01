@@ -38,7 +38,7 @@ module Wasalx
     Wasalx::Client.post(
       '/internal/v1/zammad/reply-preview',
       { tenant_id: ENV.fetch('WASALX_TENANT_ID'), connection_id: connection_id, group_id: group_id,
-        ticket_id: ticket.id, body: body, reply_to_article_id: selected_article_id,
+        ticket_id: ticket.id, body: body, reply_to_article_id: selected_article_id, rating: input[:rating],
         agent: identity, has_attachments: input[:has_attachments], internal: false, restored_draft: input[:restored_draft] }.compact,
       scope: 'zammad:outbound', actor: Wasalx::GroupWorkspace.actor_claims(@actor)
     )

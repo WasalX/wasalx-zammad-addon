@@ -1115,10 +1115,18 @@ class ZammadAgentPanelContractTest < Minitest::Test
     )
   end
 
+  def test_internal_rating_preview_forwards_the_original_close_timestamp
+    actor = reply_preview_controller.current_user
+    rating = { 'version' => 1, 'closed_at' => '2026-12-01T12:01:00.123456Z' }
+    Wasalx::ReplyPreview.new(actor: actor).call(ticket_id: '42', body: 'Rate us', internal: false,
+                                               has_attachments: false, rating: rating)
+    assert_equal rating, Wasalx::Client.post_calls.last.fetch(:payload).fetch(:rating)
+  end
+
   def test_reply_preview_is_read_only_and_uses_authorized_ticket_metadata
     source = reply_preview_article
     Ticket::Article.reply_articles = [source]
-    controller = reply_preview_controller(in_reply_to: 'wasalx-article:8', tenant_id: 'untrusted',
+    controller = reply_preview_controller(in_reply_to: 'wasalx-article:8', tenant_id: 'untrusted', rating: { version: 1 },
                                           connection_id: 'untrusted', group_id: 'untrusted', agent: { id: '99' })
     snapshot = Marshal.dump([Ticket.record, Ticket::Article.reply_articles.map(&:to_h),
                              Ticket::Article.created_articles, Store.records, UploadCache.destroyed])
