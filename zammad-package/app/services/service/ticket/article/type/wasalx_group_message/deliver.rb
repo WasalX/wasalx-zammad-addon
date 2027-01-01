@@ -16,6 +16,7 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   HANDOFF_IDENTITY_KEY = 'wasalx_handoff_identity'.freeze
   HANDOFF_STATE_PRESENT = 'present'.freeze
   HANDOFF_STATE_LEGACY_ABSENT = 'legacy_absent'.freeze
+  HANDOFF_FIELDS = %w[channel conversation_id message_id].freeze
 
   attr_reader :article, :ticket
 
@@ -24,33 +25,53 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   end
 
   def self.handoff_identity_snapshot(ticket)
-    channel = optional_ticket_attribute(ticket, :wasalx_channel)
-    conversation_id = optional_ticket_attribute(ticket, :wasalx_conversation_id)
-    message_id = optional_ticket_attribute(ticket, :wasalx_message_id)
+    generic = HANDOFF_FIELDS.to_h { |key| [key, optional_ticket_attribute(ticket, "wasalx_#{key}")] }.compact
+    state = generic.empty? ? HANDOFF_STATE_LEGACY_ABSENT : HANDOFF_STATE_PRESENT
+    ticket_binding(ticket).merge('state' => state).merge(generic)
+  end
 
-    if channel.nil? && conversation_id.nil? && message_id.nil?
-      { 'state' => HANDOFF_STATE_LEGACY_ABSENT }
+  def self.ticket_binding(ticket)
+    connection = ticket.wasalx_connection_id
+    raise ArgumentError, 'Invalid WasalX connection' unless connection.is_a?(String) && UUID_PATTERN.match?(connection)
+
+    { 'ticket_id' => ticket.id, 'connection_id' => connection.dup, 'group_id' => normalized_handoff_text(ticket.wasalx_group_id) }
+  end
+
+  # Preflight and delivery must address the same route. A message ID is context
+  # for the outbound POST only, never a substitute for the conversation.
+  def self.outbound_destination(handoff)
+    group = handoff['group_id']
+    case handoff['state']
+    when HANDOFF_STATE_LEGACY_ABSENT
+      raise ArgumentError, 'Invalid legacy WasalX destination' unless group && handoff.slice(*HANDOFF_FIELDS).empty?
+    when HANDOFF_STATE_PRESENT
+      channel = handoff['channel']
+      conversation = handoff['conversation_id']
+      raise ArgumentError, 'Invalid WasalX handoff' unless channel && channel.match?(/\A[A-Z][A-Z0-9_]{0,63}\z/) && conversation
+      raise ArgumentError, 'WasalX destinations do not match' if group && group != conversation
     else
-      {
-        'state' => HANDOFF_STATE_PRESENT,
-        'channel' => channel,
-        'conversation_id' => conversation_id,
-        'message_id' => message_id
-      }.compact
+      raise ArgumentError, 'Invalid WasalX handoff state'
     end
+
+    { connection_id: handoff.fetch('connection_id'), group_id: group, ticket_id: handoff.fetch('ticket_id'),
+      channel: handoff['channel'], conversation_id: handoff['conversation_id'] }.compact
+  end
+
+  def self.whatsapp_chat?(handoff)
+    handoff['group_id'] && [nil, 'WHATSAPP'].include?(handoff['channel'])
   end
 
   def self.optional_ticket_attribute(ticket, name)
-    return nil unless ticket.respond_to?(name)
-
-    normalized_handoff_text(ticket.public_send(name))
+    normalized_handoff_text(ticket.public_send(name)) if ticket.respond_to?(name)
   end
 
   def self.normalized_handoff_text(value)
-    return nil if value.nil?
+    return nil if value.nil? || (value.is_a?(String) && value.match?(/\A[[:space:]]*\z/))
+    unless value.is_a?(String) && value == value.strip && value.length <= 512 && !value.match?(/[\p{Cc}\p{Cf}]/)
+      raise ArgumentError, 'Invalid WasalX identifier'
+    end
 
-    text = value.to_s.strip
-    text.empty? ? nil : text
+    value.dup
   end
 
   def initialize(article_id:)
@@ -70,9 +91,10 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
 
         begin
           validate_article!
-          validate_ticket!
           attachments = attachment_descriptors
-          begin_delivery!
+          # Refresh and verify the route under the same transaction that writes
+          # SENDING. The article lock alone does not cover ticket relinking.
+          ticket.with_lock { begin_delivery! }
 
           response = Wasalx::Client.post(
             '/internal/v1/zammad/outbound',
@@ -104,6 +126,7 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   private
 
   def validate_article!
+    fail_permanently!('WasalX ticket changed') unless article.ticket_id == ticket.id
     fail_permanently!('Internal WasalX articles are not communicative') if article.internal != false
     fail_permanently!('Provider-origin WasalX articles are not communicative') if provider_origin?
 
@@ -112,15 +135,6 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
 
     type = Ticket::Article::Type.lookup(id: article.type_id)
     fail_permanently!("Article type must be '#{ARTICLE_TYPE}'") if type.nil? || type.name != ARTICLE_TYPE
-  end
-
-  def validate_ticket!
-    missing = %w[wasalx_connection_id wasalx_group_id].select do |attribute|
-      !present_text?(ticket.public_send(attribute))
-    end
-    return if missing.empty?
-
-    fail_permanently!("Missing WasalX ticket metadata: #{missing.join(', ')}")
   end
 
   def fail_permanently!(message)
@@ -187,24 +201,13 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   end
 
   def outbound_payload(attachments)
-    handoff = persisted_handoff_identity || fail_permanently!('WasalX handoff identity snapshot is missing')
-    generic = if handoff['state'] == HANDOFF_STATE_PRESENT
-                {
-                  channel: handoff['channel'],
-                  conversation_id: handoff['conversation_id'],
-                  message_id: handoff['message_id']
-                }
-              else
-                {}
-              end
-
+    handoff = preferences.fetch(HANDOFF_IDENTITY_KEY)
+    destination = self.class.outbound_destination(handoff)
     {
       native_reply_intent_id: preferences['wasalx_native_reply_intent_id'],
       tenant_id: environment_uuid('WASALX_TENANT_ID'),
-      connection_id: ticket.wasalx_connection_id,
-      group_id: ticket.wasalx_group_id,
-      **generic,
-      ticket_id: ticket.id,
+      **destination,
+      message_id: handoff['message_id'],
       article_id: article.id,
       body: outbound_body,
       content_type: 'text/plain',
@@ -217,47 +220,37 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   end
 
   def ensure_handoff_identity_snapshot!
-    existing = persisted_handoff_identity
-    return existing if existing
-
-    snapshot = self.class.handoff_identity_snapshot(ticket)
+    snapshot = persisted_handoff_identity || self.class.handoff_identity_snapshot(ticket)
     preferences.delete(HANDOFF_IDENTITY_KEY.to_sym)
     preferences[HANDOFF_IDENTITY_KEY] = snapshot
-    snapshot
   end
 
   def persisted_handoff_identity
-    raw = if preferences.key?(HANDOFF_IDENTITY_KEY)
-            preferences[HANDOFF_IDENTITY_KEY]
-          elsif preferences.key?(HANDOFF_IDENTITY_KEY.to_sym)
-            preferences[HANDOFF_IDENTITY_KEY.to_sym]
-          end
-    return nil if raw.nil?
+    return unless preferences.key?(HANDOFF_IDENTITY_KEY) || preferences.key?(HANDOFF_IDENTITY_KEY.to_sym)
 
+    raw = preferences.fetch(HANDOFF_IDENTITY_KEY) { preferences.fetch(HANDOFF_IDENTITY_KEY.to_sym) }
     fail_permanently!('WasalX handoff identity snapshot is invalid') unless raw.is_a?(Hash)
 
-    normalized = raw.each_with_object({}) { |(key, value), result| result[key.to_s] = value }
-    case normalized['state']
-    when HANDOFF_STATE_LEGACY_ABSENT
-      has_generic = %w[channel conversation_id message_id].any? do |key|
-        !self.class.normalized_handoff_text(normalized[key]).nil?
-      end
-      fail_permanently!('WasalX handoff identity snapshot is invalid') if has_generic
+    handoff = raw.transform_keys(&:to_s)
+    binding = self.class.ticket_binding(ticket)
+    # Pre-upgrade snapshots contain only generic fields. Bind those once, but
+    # never let a partial or changed binding retarget an admitted reply.
+    saved = handoff.slice(*binding.keys)
+    fail_permanently!('WasalX destination changed') unless saved.empty? || saved == binding
 
-      { 'state' => HANDOFF_STATE_LEGACY_ABSENT }
-    when HANDOFF_STATE_PRESENT
-      snapshot = {
-        'state' => HANDOFF_STATE_PRESENT,
-        'channel' => self.class.normalized_handoff_text(normalized['channel']),
-        'conversation_id' => self.class.normalized_handoff_text(normalized['conversation_id']),
-        'message_id' => self.class.normalized_handoff_text(normalized['message_id'])
-      }.compact
-      fail_permanently!('WasalX handoff identity snapshot is invalid') if snapshot.keys == ['state']
-
-      snapshot
-    else
-      fail_permanently!('WasalX handoff identity snapshot is invalid')
+    generic = handoff.slice(*HANDOFF_FIELDS).transform_values do |value|
+      self.class.normalized_handoff_text(value)
     end
+    snapshot = binding.merge('state' => handoff['state']).merge(generic)
+    # A legacy WhatsApp group/chat remains authoritative across later message
+    # links. Neutral replies must still belong to the admitted conversation.
+    unless self.class.whatsapp_chat?(snapshot)
+      %w[channel conversation_id].each do |key|
+        current = self.class.optional_ticket_attribute(ticket, "wasalx_#{key}")
+        fail_permanently!('WasalX conversation changed') unless generic[key] == current
+      end
+    end
+    snapshot
   end
 
   def reply_to_article_id
@@ -332,10 +325,12 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   end
 
   def required_response_text(response, key)
-    value = response.fetch(key)
-    raise ArgumentError, "WasalX response #{key} is invalid" if !present_text?(value)
+    value = response[key] if response.is_a?(Hash)
+    unless value.is_a?(String) && present_text?(value) && sanitize_text(value, maximum: 255, fallback: '') == value
+      raise ArgumentError, "WasalX response #{key} is invalid"
+    end
 
-    sanitize_text(value, maximum: 255, fallback: '')
+    value
   end
 
   def update_ticket_status!(state)

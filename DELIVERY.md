@@ -44,6 +44,12 @@ Raise `version` in [package-source.json](zammad-package/package-source.json) whe
 
 Use [release categories](.github/release.yml) to organize changelog labels. The platform pins the add-on commit and package digest in `zammad-addon.json` and manages DEV promotion, release candidates, and rollbacks.
 
+## Native reply compatibility
+
+The article callback checks the locked ticket destination before accepting a reply. Neutral routes carry both `channel` and `conversation_id`. A nonblank `group_id` must match the conversation. Legacy WhatsApp replies still require their group or direct chat ID. The preflight endpoint must return `available: true` and a boolean `keep_open`.
+
+Queued replies preserve the original message context. A changed ticket, connection, group or neutral conversation prevents delivery. Older snapshots without ticket bindings acquire them on the first validated delivery attempt.
+
 ## Deviations
 
 | Rule                             | Exception and reason                                                                                                                                                                                                                                                                               | Review by  |

@@ -46,30 +46,44 @@ module Ticket::Article::EnqueueCommunicateWasalxJob
     ticket = Ticket.find(ticket_id)
     user = created_by
     raise ArgumentError, 'Agent identity is missing' if user.nil?
-    query = URI.encode_www_form(connection_id: ticket.wasalx_connection_id, group_id: ticket.wasalx_group_id, ticket_id: ticket.id)
     # This nested lock joins the actual article transaction; it remains held
     # through commit/rollback even for a standalone ticket-article create.
     ticket.with_lock do
+      delivery = Service::Ticket::Article::Type::WasalxGroupMessage::Deliver
+      handoff = delivery.handoff_identity_snapshot(ticket)
+      native_group_id = ticket.group_id
+      destination = delivery.outbound_destination(handoff)
+      query = URI.encode_www_form(destination)
       available = Wasalx::Client.get(
         "/internal/v1/zammad/outbound/preflight?#{query}", scope: 'zammad:outbound',
         actor: { user_id: created_by_id, group_ids: user.group_ids_access('read'), group_admin: user.permissions?('admin') }
       )
-      if available['keep_open'] == true
+      unless available.is_a?(Hash) && available['available'] == true && [true, false].include?(available['keep_open'])
+        raise ArgumentError, 'WasalX reply unavailable'
+      end
+      unless delivery.handoff_identity_snapshot(ticket) == handoff && ticket.group_id == native_group_id
+        raise ArgumentError, 'WasalX destination changed'
+      end
+
+      if available['keep_open']
+        raise ArgumentError, 'Invalid native reply destination' unless delivery.whatsapp_chat?(handoff)
         raise ArgumentError, 'Agent access unavailable' unless user.active && user.permissions?('ticket.agent') &&
-          user.group_ids_access('full').map(&:to_s).include?(ticket.group_id.to_s)
+          user.group_ids_access('full').map(&:to_s).include?(native_group_id.to_s)
         operation_id = SecureRandom.uuid
         request_sha256 = Digest::SHA256.hexdigest(JSON.generate([ENV.fetch('WASALX_TENANT_ID'), ENV.fetch('WASALX_ZAMMAD_INSTANCE_ID'), ticket.id, user.id, operation_id]))
         admitted = Wasalx::Client.post('/internal/v1/zammad/outbound/native-intent',
-          { operation_id: operation_id, connection_id: ticket.wasalx_connection_id, chat_id: ticket.wasalx_group_id,
-            ticket_id: ticket.id, native_group_id: ticket.group_id, request_sha256: request_sha256 }, scope: 'zammad:outbound',
+          { operation_id: operation_id, connection_id: destination.fetch(:connection_id), chat_id: destination.fetch(:group_id),
+            ticket_id: destination.fetch(:ticket_id), native_group_id: native_group_id, request_sha256: request_sha256 }, scope: 'zammad:outbound',
           actor: { user_id: created_by_id, group_ids: user.group_ids_access('full'), group_admin: false })
-        raise ArgumentError, 'Reply admission mismatch' unless admitted['id'] == operation_id && admitted['human_ownership_epoch'].is_a?(Integer)
+        unless admitted.is_a?(Hash) && admitted['id'] == operation_id && admitted['human_ownership_epoch'].is_a?(Integer) &&
+               admitted['human_ownership_epoch'] >= 0 && delivery.handoff_identity_snapshot(ticket) == handoff && ticket.group_id == native_group_id
+          raise ArgumentError, 'Reply admission mismatch'
+        end
         self.preferences ||= {}
         preferences['wasalx_native_reply_intent_id'] = operation_id
       end
       self.preferences ||= {}
-      preferences[Service::Ticket::Article::Type::WasalxGroupMessage::Deliver::HANDOFF_IDENTITY_KEY] =
-        Service::Ticket::Article::Type::WasalxGroupMessage::Deliver.handoff_identity_snapshot(ticket)
+      preferences[delivery::HANDOFF_IDENTITY_KEY] = handoff
     end
     true
   rescue Wasalx::Client::RequestFailed, KeyError, TypeError, ArgumentError, NoMethodError

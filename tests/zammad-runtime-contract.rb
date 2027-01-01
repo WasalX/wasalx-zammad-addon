@@ -12,6 +12,10 @@ TENANT_ID = '10000000-0000-4000-8000-000000000001'
 INSTANCE_ID = '11000000-0000-4000-8000-000000000001'
 ROUTE_ID = '51000000-0000-4000-8000-000000000001'
 
+module ActiveRecord
+  class RecordInvalid < StandardError; end
+end
+
 module ActiveSupport
   module Concern
     def included(base = nil, &block)
@@ -307,7 +311,7 @@ load File.join(ROOT, 'zammad-package/lib/wasalx/addon_message.rb')
 
 class Wasalx::Client
   class << self
-    attr_accessor :response, :error
+    attr_accessor :response, :error, :preflight_response
     attr_reader :calls
 
     alias_method :http_post, :post
@@ -315,6 +319,8 @@ class Wasalx::Client
     def get(path, scope:, actor: nil)
       @calls << { path: path, scope: scope, actor: actor }
       raise error if error
+
+      return preflight_response if path.start_with?('/internal/v1/zammad/outbound/preflight?')
 
       response
     end
@@ -329,6 +335,7 @@ class Wasalx::Client
 
     def reset_test_state!
       @calls = []
+      @preflight_response = { 'available' => true, 'keep_open' => false }
       @response = { 'id' => 'delivery-1', 'state' => 'QUEUED' }
       @error = nil
     end
@@ -368,7 +375,7 @@ class FakeTicket
 
   def initialize(id: 42)
     @id = id
-    @wasalx_connection_id = 'connection-1'
+    @wasalx_connection_id = '21000000-0000-4000-8000-000000000001'
     @wasalx_group_id = 'test-user-1675@example.test'
     @wasalx_reference = 'ABC1234567'
     @wasalx_latest_external_message_id = 'message-previous'
@@ -497,7 +504,13 @@ class FakeArticle
                 :attachments, :inline_attachments, :subject, :plain_body, :from,
                 :message_id, :in_reply_to, :application_handle_info_postmaster,
                 :created_at
-  attr_reader :save_count
+  attr_reader :save_count, :errors
+
+  Errors = Struct.new(:messages) do
+    def add(key, message) = messages[key] = message
+  end
+
+  def __(message) = message
 
   def initialize(id: 9, ticket_id: 42)
     @id = id
@@ -515,6 +528,7 @@ class FakeArticle
     @attachments = []
     @inline_attachments = []
     @save_count = 0
+    @errors = Errors.new({})
     @from = 'Customer <customer@acme.example>'
     @message_id = "zammad-message-#{id}"
     @created_at = Time.utc(2026, 8, 9, 12, 0, 0, 123_456)
@@ -1957,10 +1971,184 @@ class ZammadRuntimeContractTest < Minitest::Test
     assert_equal 'FAILED_TERMINAL', article.preferences.fetch('wasalx_delivery_state')
   end
 
+  def preflight_and_deliver(article, destination)
+    Wasalx::Client.reset_test_state!
+    assert article.send(:ticket_article_preflight_wasalx_outbound)
+    get = Wasalx::Client.calls.fetch(0)
+    uri = URI.parse(get.fetch(:path))
+    assert_equal '/internal/v1/zammad/outbound/preflight', uri.path
+    assert_equal destination.transform_values(&:to_s).sort, URI.decode_www_form(uri.query).sort
+    assert_equal 'zammad:outbound', get.fetch(:scope)
+    invoke_enqueue(article)
+    arguments = CommunicateWasalxJob.enqueued_jobs.shift
+    assert_equal [article.id], arguments
+    article.preferences = JSON.parse(JSON.generate(article.preferences))
+    CommunicateWasalxJob.new.perform(*arguments)
+    assert_equal 2, Wasalx::Client.calls.size
+    post = Wasalx::Client.calls.last
+    assert_equal '/internal/v1/zammad/outbound', post.fetch(:path)
+    assert_equal get.fetch(:actor), post.fetch(:actor)
+    payload = post.fetch(:payload).transform_keys(&:to_s)
+    assert_equal destination, payload.slice('ticket_id', 'connection_id', 'group_id', 'channel', 'conversation_id')
+    assert_equal 'QUEUED', article.preferences.fetch('wasalx_delivery_state')
+    payload
+  end
+
+  def test_neutral_preflight_uses_locked_destination_through_queued_delivery
+    [nil, '  ', 'chat+1&group_id=other'].each do |group|
+      article, ticket = register(FakeArticle.new)
+      ticket.define_singleton_method(:with_lock) do |&block|
+        self.wasalx_group_id = group
+        self.wasalx_connection_id = ROUTE_ID
+        self.wasalx_channel = 'WEB_CHAT'
+        self.wasalx_conversation_id = 'chat+1&group_id=other'
+        self.wasalx_message_id = 'msg-1'
+        block.call
+      end
+      destination = { 'ticket_id' => ticket.id, 'connection_id' => ROUTE_ID, 'channel' => 'WEB_CHAT',
+                      'conversation_id' => 'chat+1&group_id=other' }
+      destination['group_id'] = group unless group.to_s.strip.empty?
+      payload = preflight_and_deliver(article, destination)
+      assert_equal 'msg-1', payload.fetch('message_id')
+    end
+  end
+
+  def test_neutral_preflight_does_not_require_a_message_id
+    article, ticket = register(FakeArticle.new)
+    ticket.update!(wasalx_group_id: nil, wasalx_channel: 'WEB_CHAT', wasalx_conversation_id: 'chat')
+    payload = preflight_and_deliver(article, { 'ticket_id' => ticket.id, 'connection_id' => ticket.wasalx_connection_id,
+                                              'channel' => 'WEB_CHAT', 'conversation_id' => 'chat' })
+    refute payload.key?('message_id')
+  end
+
+  def test_legacy_group_and_direct_preflight_keep_the_original_destination
+    %w[fixture@g.us fixture@c.us].each do |group|
+      article, ticket = register(FakeArticle.new)
+      ticket.wasalx_group_id = group
+      payload = preflight_and_deliver(article, { 'connection_id' => ticket.wasalx_connection_id,
+                                                'ticket_id' => ticket.id, 'group_id' => group })
+      refute payload.key?('message_id')
+    end
+  end
+
+  def assert_preflight_rejected(article)
+    assert_raises(ActiveRecord::RecordInvalid) { article.send(:ticket_article_preflight_wasalx_outbound) }
+    assert article.errors.messages.key?(:base)
+    refute article.preferences.key?('wasalx_handoff_identity')
+    refute article.preferences.key?('wasalx_native_reply_intent_id')
+  end
+
+  def test_preflight_rejects_invalid_destination_before_contacting_wasalx
+    [
+      { wasalx_channel: 'WEB_CHAT' }, { wasalx_conversation_id: 'chat' }, { wasalx_message_id: 'msg' },
+      { wasalx_group_id: ' ' }, { wasalx_connection_id: nil }, { wasalx_connection_id: 'invalid' },
+      { wasalx_channel: 'bad key', wasalx_conversation_id: 'chat', wasalx_group_id: nil },
+      { wasalx_channel: 'WEB_CHAT', wasalx_conversation_id: 'different' },
+      { wasalx_channel: 'WEB_CHAT', wasalx_conversation_id: ' padded ', wasalx_group_id: nil },
+      { wasalx_channel: 'WEB_CHAT', wasalx_conversation_id: 'chat', wasalx_group_id: nil, wasalx_message_id: "bad\nmessage" }
+    ].each do |changes|
+      article, ticket = register(FakeArticle.new)
+      ticket.update!(changes)
+      assert_preflight_rejected(article)
+    end
+    assert_empty Wasalx::Client.calls
+  end
+
+  def test_preflight_requires_explicit_availability_and_a_boolean_keep_open
+    [nil, [], {}, { 'available' => true }, { 'keep_open' => true }, { 'available' => false, 'keep_open' => false },
+     { 'available' => 'true', 'keep_open' => false }, { 'available' => true, 'keep_open' => 'false' }].each do |result|
+      article, = register(FakeArticle.new)
+      Wasalx::Client.preflight_response = result
+      assert_preflight_rejected(article)
+    end
+    article, ticket = register(FakeArticle.new)
+    ticket.update!(wasalx_channel: 'WEB_CHAT', wasalx_conversation_id: 'chat', wasalx_group_id: nil)
+    Wasalx::Client.preflight_response = { 'available' => true, 'keep_open' => true }
+    assert_preflight_rejected(article)
+    Wasalx::Client.error = Wasalx::Client::PermanentRequestFailed.new('denied')
+    assert_preflight_rejected(article)
+    refute Wasalx::Client.calls.any? { |call| call.key?(:payload) }
+  end
+
+  def test_preflight_rejects_destination_changed_during_admission
+    article, ticket = register(FakeArticle.new)
+    changed = lambda do |*_args, **_kwargs|
+      ticket.wasalx_group_id = 'changed@g.us'
+      { 'available' => true, 'keep_open' => false }
+    end
+    Wasalx::Client.stub(:get, changed) { assert_preflight_rejected(article) }
+  end
+
+  def test_delivery_rejects_a_changed_connection_or_group_after_preflight
+    [{ wasalx_connection_id: ROUTE_ID }, { wasalx_group_id: 'other@g.us' }].each do |changes|
+      article, ticket = register(FakeArticle.new)
+      assert article.send(:ticket_article_preflight_wasalx_outbound)
+      ticket.update!(changes)
+      assert_raises(Wasalx::Client::PermanentRequestFailed) { CommunicateWasalxJob.new.perform(article.id) }
+      assert_equal 'FAILED_TERMINAL', article.preferences.fetch('wasalx_delivery_state')
+    end
+    refute Wasalx::Client.calls.any? { |call| call.key?(:payload) }
+  end
+
+  def test_delivery_refreshes_ticket_binding_inside_the_lock
+    article, ticket = register(FakeArticle.new)
+    assert article.send(:ticket_article_preflight_wasalx_outbound)
+    ticket.define_singleton_method(:with_lock) do |&block|
+      self.wasalx_connection_id = ROUTE_ID
+      block.call
+    end
+    assert_raises(Wasalx::Client::PermanentRequestFailed) { CommunicateWasalxJob.new.perform(article.id) }
+    refute Wasalx::Client.calls.any? { |call| call.key?(:payload) }
+  end
+
+  def test_neutral_delivery_rejects_changed_conversation_but_keeps_the_original_message
+    [[nil, { wasalx_conversation_id: 'other' }], ['chat', { wasalx_channel: 'TELEGRAM' }]].each do |group, change|
+      article, ticket = register(FakeArticle.new)
+      ticket.update!(wasalx_group_id: group, wasalx_channel: 'WEB_CHAT', wasalx_conversation_id: 'chat', wasalx_message_id: 'msg')
+      assert article.send(:ticket_article_preflight_wasalx_outbound)
+      ticket.update!(change)
+      assert_raises(Wasalx::Client::PermanentRequestFailed) { CommunicateWasalxJob.new.perform(article.id) }
+      refute Wasalx::Client.calls.any? { |call| call.key?(:payload) }
+    end
+
+    article, ticket = register(FakeArticle.new)
+    ticket.update!(wasalx_group_id: nil, wasalx_channel: 'WEB_CHAT', wasalx_conversation_id: 'chat', wasalx_message_id: 'msg')
+    assert article.send(:ticket_article_preflight_wasalx_outbound)
+    ticket.wasalx_message_id = 'later'
+    CommunicateWasalxJob.new.perform(article.id)
+    assert_equal 'msg', Wasalx::Client.calls.last.fetch(:payload).fetch(:message_id)
+  end
+
+  def test_delivery_upgrades_old_snapshots_and_rejects_incomplete_bindings
+    article, ticket = register(FakeArticle.new)
+    article.preferences['wasalx_handoff_identity'] = { 'state' => 'legacy_absent' }
+    CommunicateWasalxJob.new.perform(article.id)
+    assert_equal ticket.wasalx_group_id, article.preferences.fetch('wasalx_handoff_identity').fetch('group_id')
+
+    [{ 'state' => 'legacy_absent', 'ticket_id' => ticket.id },
+     { 'state' => 'present', 'channel' => 'WHATSAPP' },
+     { 'state' => 'present', 'channel' => 'WHATSAPP', 'conversation_id' => 'wrong' }].each do |snapshot|
+      article, = register(FakeArticle.new)
+      article.preferences['wasalx_handoff_identity'] = snapshot
+      assert_raises(Wasalx::Client::PermanentRequestFailed) { CommunicateWasalxJob.new.perform(article.id) }
+    end
+    assert_equal 1, Wasalx::Client.calls.size
+  end
+
+  def test_malformed_outbound_acknowledgements_are_not_accepted
+    [[], { 'id' => true, 'state' => 'QUEUED' }, { 'id' => 'abc', 'state' => 'QUEUED ' }].each do |response|
+      article, = register(FakeArticle.new)
+      Wasalx::Client.response = response
+      assert_raises(Wasalx::Client::PermanentRequestFailed) { CommunicateWasalxJob.new.perform(article.id) }
+      refute article.preferences.key?('wasalx_delivery_id')
+      assert_equal 'FAILED_TERMINAL', article.preferences.fetch('wasalx_delivery_state')
+    end
+  end
+
   def test_retry_reuses_persisted_handoff_identity_snapshot_after_ticket_relinking
     article, ticket = register(FakeArticle.new)
     ticket.wasalx_channel = 'WHATSAPP'
-    ticket.wasalx_conversation_id = 'conv-initial'
+    ticket.wasalx_group_id = ticket.wasalx_conversation_id = 'conv-initial'
     ticket.wasalx_message_id = 'msg-initial'
     service = Service::Ticket::Article::Type::WasalxGroupMessage::Deliver
 
@@ -1969,6 +2157,7 @@ class ZammadRuntimeContractTest < Minitest::Test
     assert_equal(
       {
         'state' => 'present',
+        'ticket_id' => ticket.id, 'connection_id' => ticket.wasalx_connection_id, 'group_id' => ticket.wasalx_group_id,
         'channel' => 'WHATSAPP',
         'conversation_id' => 'conv-initial',
         'message_id' => 'msg-initial'
@@ -2003,7 +2192,11 @@ class ZammadRuntimeContractTest < Minitest::Test
 
     Wasalx::Client.error = Wasalx::Client::TemporaryRequestFailed.new('lost acceptance response')
     assert_raises(Wasalx::Client::TemporaryRequestFailed) { service.execute(article_id: article.id) }
-    assert_equal({ 'state' => 'legacy_absent' }, article.preferences.fetch('wasalx_handoff_identity'))
+    assert_equal(
+      { 'state' => 'legacy_absent', 'ticket_id' => ticket.id, 'connection_id' => ticket.wasalx_connection_id,
+        'group_id' => ticket.wasalx_group_id },
+      article.preferences.fetch('wasalx_handoff_identity')
+    )
 
     first_payload = Wasalx::Client.calls.first.fetch(:payload)
     refute first_payload.key?(:channel)
@@ -2039,7 +2232,7 @@ class ZammadRuntimeContractTest < Minitest::Test
 
     article, ticket = register(FakeArticle.new(id: 13))
     ticket.wasalx_channel = 'WHATSAPP'
-    ticket.wasalx_conversation_id = 'conv-preflight'
+    ticket.wasalx_group_id = ticket.wasalx_conversation_id = 'conv-preflight'
     ticket.wasalx_message_id = 'msg-preflight'
     article.preferences = {
       'wasalx_handoff_identity' => { 'state' => 'present', 'channel' => 'SPOOFED', 'conversation_id' => 'bad' },
@@ -2050,6 +2243,7 @@ class ZammadRuntimeContractTest < Minitest::Test
     assert_equal(
       {
         'state' => 'present',
+        'ticket_id' => ticket.id, 'connection_id' => ticket.wasalx_connection_id, 'group_id' => ticket.wasalx_group_id,
         'channel' => 'WHATSAPP',
         'conversation_id' => 'conv-preflight',
         'message_id' => 'msg-preflight'
@@ -2324,7 +2518,7 @@ class ZammadRuntimeContractTest
     calls = []
     Wasalx::Client.define_singleton_method(:get) do |*args, **kwargs|
       raise 'preflight outside native ticket lock' unless lock_open
-      { 'keep_open' => true }
+      { 'available' => true, 'keep_open' => true }
     end
     Wasalx::Client.define_singleton_method(:post) do |path, payload, **kwargs|
       raise 'intent outside native ticket lock' unless lock_open
@@ -2338,15 +2532,39 @@ class ZammadRuntimeContractTest
   end
 
   def test_direct_native_reply_reserves_inside_ticket_lock_and_stamps_only_trusted_marker
-    direct_reply_fixture do |article, _ticket, calls|
+    direct_reply_fixture do |article, ticket, calls|
       assert article.send(:ticket_article_preflight_wasalx_outbound)
       assert_equal 1, calls.length
       assert_equal '/internal/v1/zammad/outbound/native-intent', calls.first[0]
+      assert_equal ticket.wasalx_connection_id, calls.first[1].fetch(:connection_id)
+      assert_equal ticket.wasalx_group_id, calls.first[1].fetch(:chat_id)
+      assert_equal ticket.group_id, calls.first[1].fetch(:native_group_id)
       assert_equal [1], calls.first[2].fetch(:actor).fetch(:group_ids)
       assert_equal false, calls.first[2].fetch(:actor).fetch(:group_admin)
       assert_equal calls.first[1].fetch(:operation_id), article.preferences.fetch('wasalx_native_reply_intent_id')
       refute article.preferences.key?(:wasalx_native_reply_intent_id)
       refute_equal 'untrusted', article.preferences.fetch('wasalx_native_reply_intent_id')
+    end
+  end
+
+  def test_keep_open_cannot_admit_a_neutral_route_with_a_matching_group
+    direct_reply_fixture do |article, ticket, calls|
+      ticket.update!(wasalx_channel: 'WEB_CHAT', wasalx_conversation_id: ticket.wasalx_group_id)
+      assert_preflight_rejected(article)
+      assert_empty calls
+    end
+  end
+
+  def test_native_keep_open_rejects_invalid_or_changed_admission
+    direct_reply_fixture do |article, ticket, _calls|
+      [nil, [], { 'id' => 'wrong', 'human_ownership_epoch' => 1 }].each do |result|
+        Wasalx::Client.stub(:post, result) { assert_preflight_rejected(article) }
+      end
+      changed = lambda do |_path, payload, **_kwargs|
+        ticket.wasalx_group_id = 'other@c.us'
+        { 'id' => payload.fetch(:operation_id), 'human_ownership_epoch' => 1 }
+      end
+      Wasalx::Client.stub(:post, changed) { assert_preflight_rejected(article) }
     end
   end
 
