@@ -54,6 +54,8 @@ Upgrade the platform API and delivery workers to the [rating v1 contract](https:
 
 Pending closes use the original UTC transition in the close key. A missing or invalid preview deadline skips the question. The rating row stores the destination digest and original millisecond deadline with the article ID, never a new deadline based on job time. Existing committed questions without proof fail closed. A ticket erasure removes the row, and exports omit these delivery fields.
 
+Rating articles use their existing sender field for the sanitized agent name. Retries keep that name even after a profile change and use current access permissions. Older questions with a previous attempt and conflicting sender evidence fail closed. No additional copy of the name is stored in the rating row or article preferences.
+
 The platform checks the customer window at admission and dispatch. For a reserved question the rating row also retains the original connection, chat, actor and intent IDs. Reopening, changing closed states or changing recipients invalidates the question inside the native update. Communication sends the original reservation with top-level `rating_invalidated: true` for a terminal receipt, even if a later update supersedes the reopen. Retries keep the original article key and recover an existing receipt if admission already won. An accepted send cannot be recalled. Ordinary replies omit both rating fields.
 
 ## Releases and DEV promotion
@@ -61,6 +63,14 @@ The platform checks the customer window at admission and dispatch. For a reserve
 Raise `version` in [package-source.json](zammad-package/package-source.json) whenever packaged files change, so one version never has two digests.
 
 Use [release categories](.github/release.yml) to organize changelog labels. The platform pins the add-on commit and package digest in `zammad-addon.json` and manages DEV promotion, release candidates, and rollbacks.
+
+## Native reply compatibility
+
+The article callback checks the locked ticket destination before accepting a reply. Neutral routes carry `channel`, `conversation_id`, `message_id` and `native_group_id` from the ticket. A nonblank `group_id` must match the conversation. Legacy WhatsApp replies still require their group or direct chat ID. The preflight endpoint must return `available: true` and a boolean `keep_open`.
+
+Neutral direct replies require `direct_text_reply: true` and `keep_open: false` from the platform. Older platforms without this proof cannot admit them. Only plain text without media or quotes is eligible. On preflight and delivery the add-on verifies current agent update access and signs only the native ticket group without admin privileges. Moving the ticket to another group blocks delivery even when the agent can update both groups.
+
+Queued replies preserve the original message context. A changed ticket, connection, group or neutral conversation prevents delivery. Older queued agent replies without a saved ticket, connection and chat binding fail terminally without contacting WasalX. A WhatsApp survey can use independent proof from its rating record. Invalidated surveys settle only against their original reservation. Check the recipient and delivery history before composing a new reply. Already accepted replies retain their delivery receipt.
 
 ## Deviations
 

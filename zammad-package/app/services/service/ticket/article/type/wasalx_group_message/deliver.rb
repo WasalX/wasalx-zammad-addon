@@ -18,6 +18,7 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   HANDOFF_IDENTITY_KEY = 'wasalx_handoff_identity'.freeze
   HANDOFF_STATE_PRESENT = 'present'.freeze
   HANDOFF_STATE_LEGACY_ABSENT = 'legacy_absent'.freeze
+  HANDOFF_FIELDS = %w[channel conversation_id message_id].freeze
 
   attr_reader :article, :ticket
 
@@ -26,33 +27,87 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   end
 
   def self.handoff_identity_snapshot(ticket)
-    channel = optional_ticket_attribute(ticket, :wasalx_channel)
-    conversation_id = optional_ticket_attribute(ticket, :wasalx_conversation_id)
-    message_id = optional_ticket_attribute(ticket, :wasalx_message_id)
+    generic = HANDOFF_FIELDS.to_h { |key| [key, optional_ticket_attribute(ticket, "wasalx_#{key}")] }.compact
+    state = generic.empty? ? HANDOFF_STATE_LEGACY_ABSENT : HANDOFF_STATE_PRESENT
+    snapshot = ticket_binding(ticket).merge('state' => state).merge(generic)
+    snapshot['native_group_id'] = ticket.group_id if neutral?(snapshot)
+    snapshot
+  end
 
-    if channel.nil? && conversation_id.nil? && message_id.nil?
-      { 'state' => HANDOFF_STATE_LEGACY_ABSENT }
+  def self.ticket_binding(ticket, connection: ticket.wasalx_connection_id, group: ticket.wasalx_group_id)
+    raise ArgumentError, 'Invalid WasalX connection' unless connection.is_a?(String) && UUID_PATTERN.match?(connection)
+
+    { 'ticket_id' => ticket.id, 'connection_id' => connection.dup, 'group_id' => normalized_handoff_text(group) }
+  end
+
+  def self.neutral?(handoff)
+    ![nil, 'WHATSAPP', 'EMAIL'].include?(handoff['channel'])
+  end
+
+  # The platform checks neutral direct-text eligibility against the exact
+  # source message and native group on both admission and delivery.
+  def self.outbound_destination(handoff, for_delivery: false)
+    group = handoff['group_id']
+    case handoff['state']
+    when HANDOFF_STATE_LEGACY_ABSENT
+      raise ArgumentError, 'Invalid legacy WasalX destination' unless group && handoff.slice(*HANDOFF_FIELDS).empty?
+    when HANDOFF_STATE_PRESENT
+      channel = handoff['channel']
+      conversation = handoff['conversation_id']
+      raise ArgumentError, 'Invalid WasalX handoff' unless channel && channel.match?(/\A[A-Z][A-Z0-9_]{0,63}\z/) && conversation
+      raise ArgumentError, 'WasalX destinations do not match' if group && group != conversation
     else
-      {
-        'state' => HANDOFF_STATE_PRESENT,
-        'channel' => channel,
-        'conversation_id' => conversation_id,
-        'message_id' => message_id
-      }.compact
+      raise ArgumentError, 'Invalid WasalX handoff state'
     end
+
+    destination = { connection_id: handoff.fetch('connection_id'), group_id: group, ticket_id: handoff.fetch('ticket_id'),
+                    channel: handoff['channel'], conversation_id: handoff['conversation_id'] }.compact
+    if neutral?(handoff)
+      native_group = handoff['native_group_id']
+      raise ArgumentError, 'Missing neutral source' unless handoff['message_id'] && native_group.is_a?(Integer) && native_group.positive?
+
+      destination[:native_group_id] = native_group
+    elsif !for_delivery
+      return destination
+    end
+
+    destination.merge(message_id: handoff['message_id']).compact
+  end
+
+  def self.outbound_actor(article, ticket, handoff, attachments: nil)
+    user = article.created_by
+    raise ArgumentError, 'Agent identity is missing' unless user
+    unless neutral?(handoff)
+      return { user_id: article.created_by_id, group_ids: user.group_ids_access('read'), group_admin: user.permissions?('admin') }
+    end
+
+    raise ArgumentError, 'Agent identity changed' unless user.id == article.created_by_id
+    unless article.content_type == 'text/plain' &&
+           !article.body.to_s.strip.empty? && article.in_reply_to.to_s.empty? &&
+           (attachments || Array(article.attachments)).empty? &&
+           (!article.respond_to?(:inline_attachments) || Array(article.inline_attachments).empty?) &&
+           !(article.preferences || {})['wasalx_native_reply_intent_id']
+      raise ArgumentError, 'Only direct text replies are supported'
+    end
+
+    Service::Ticket::WasalxReplyContext.neutral_actor(user: user, ticket: ticket)
+  end
+
+  def self.whatsapp_chat?(handoff)
+    handoff['group_id'] && [nil, 'WHATSAPP'].include?(handoff['channel'])
   end
 
   def self.optional_ticket_attribute(ticket, name)
-    return nil unless ticket.respond_to?(name)
-
-    normalized_handoff_text(ticket.public_send(name))
+    normalized_handoff_text(ticket.public_send(name)) if ticket.respond_to?(name)
   end
 
   def self.normalized_handoff_text(value)
-    return nil if value.nil?
+    return nil if value.nil? || (value.is_a?(String) && value.match?(/\A[[:space:]]*\z/))
+    unless value.is_a?(String) && value == value.strip && value.length <= 512 && !value.match?(/[\p{Cc}\p{Cf}]/)
+      raise ArgumentError, 'Invalid WasalX identifier'
+    end
 
-    text = value.to_s.strip
-    text.empty? ? nil : text
+    value.dup
   end
 
   def initialize(article_id:)
@@ -73,15 +128,16 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
         begin
           validate_article!
           survey = Wasalx::RatingWindow.for_delivery(article, ticket)
-          validate_ticket! unless survey[:rating_invalidated]
           attachments = attachment_descriptors
-          begin_delivery!
+          # Refresh and verify the route under the same transaction that writes
+          # SENDING. The article lock alone does not cover ticket relinking.
+          ticket.with_lock { begin_delivery!(survey) }
 
           response = Wasalx::Client.post(
             '/internal/v1/zammad/outbound',
-            outbound_payload(attachments).merge(survey),
+            outbound_payload(attachments, survey).merge(survey),
             scope: 'zammad:outbound',
-            actor: agent_actor
+            actor: agent_actor(attachments)
           )
           record_acceptance!(response)
         rescue Wasalx::Client::TemporaryRequestFailed => e
@@ -107,6 +163,7 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   private
 
   def validate_article!
+    fail_permanently!('WasalX ticket changed') unless article.ticket_id == ticket.id
     fail_permanently!('Internal WasalX articles are not communicative') if article.internal != false
     fail_permanently!('Provider-origin WasalX articles are not communicative') if provider_origin?
 
@@ -117,21 +174,12 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
     fail_permanently!("Article type must be '#{ARTICLE_TYPE}'") if type.nil? || type.name != ARTICLE_TYPE
   end
 
-  def validate_ticket!
-    missing = %w[wasalx_connection_id wasalx_group_id].select do |attribute|
-      !present_text?(ticket.public_send(attribute))
-    end
-    return if missing.empty?
-
-    fail_permanently!("Missing WasalX ticket metadata: #{missing.join(', ')}")
-  end
-
   def fail_permanently!(message)
     raise Wasalx::Client::PermanentRequestFailed, message
   end
 
-  def begin_delivery!
-    ensure_handoff_identity_snapshot!
+  def begin_delivery!(survey)
+    ensure_handoff_identity_snapshot!(survey)
     preferences['delivery_retry'] = delivery_attempts + 1
     preferences['delivery_status'] = 'pending'
     preferences['delivery_status_date'] = Time.zone.now
@@ -189,78 +237,73 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
     )
   end
 
-  def outbound_payload(attachments)
-    handoff = persisted_handoff_identity || fail_permanently!('WasalX handoff identity snapshot is missing')
-    generic = if handoff['state'] == HANDOFF_STATE_PRESENT
-                {
-                  channel: handoff['channel'],
-                  conversation_id: handoff['conversation_id'],
-                  message_id: handoff['message_id']
-                }
-              else
-                {}
-              end
-
+  def outbound_payload(attachments, survey)
+    handoff = preferences.fetch(HANDOFF_IDENTITY_KEY)
+    destination = self.class.outbound_destination(handoff, for_delivery: true)
     {
       native_reply_intent_id: preferences['wasalx_native_reply_intent_id'],
       tenant_id: environment_uuid('WASALX_TENANT_ID'),
-      connection_id: ticket.wasalx_connection_id,
-      group_id: ticket.wasalx_group_id,
-      **generic,
-      ticket_id: ticket.id,
+      **destination,
       article_id: article.id,
       body: outbound_body,
       content_type: 'text/plain',
       reply_to_article_id: reply_to_article_id,
       idempotency_key: idempotency_key,
       internal: false,
-      agent: agent_identity,
+      agent: agent_identity(survey),
       attachments: attachments
     }.compact
   end
 
-  def ensure_handoff_identity_snapshot!
-    existing = persisted_handoff_identity
-    return existing if existing
-
-    snapshot = self.class.handoff_identity_snapshot(ticket)
+  def ensure_handoff_identity_snapshot!(survey)
+    # Invalidated surveys settle only against the original reservation.
+    binding = if survey[:rating_invalidated]
+                self.class.ticket_binding(ticket, connection: survey.fetch(:connection_id), group: survey.fetch(:group_id))
+              else
+                self.class.ticket_binding(ticket)
+              end
+    snapshot = persisted_handoff_identity(binding, survey.key?(:rating))
     preferences.delete(HANDOFF_IDENTITY_KEY.to_sym)
     preferences[HANDOFF_IDENTITY_KEY] = snapshot
-    snapshot
   end
 
-  def persisted_handoff_identity
-    raw = if preferences.key?(HANDOFF_IDENTITY_KEY)
-            preferences[HANDOFF_IDENTITY_KEY]
-          elsif preferences.key?(HANDOFF_IDENTITY_KEY.to_sym)
-            preferences[HANDOFF_IDENTITY_KEY.to_sym]
-          end
-    return nil if raw.nil?
-
+  def persisted_handoff_identity(binding, verified_survey)
+    raw = preferences.fetch(HANDOFF_IDENTITY_KEY) do
+      preferences.fetch(HANDOFF_IDENTITY_KEY.to_sym) do
+        fail_permanently!('WasalX handoff identity is missing') unless verified_survey
+        { 'state' => HANDOFF_STATE_LEGACY_ABSENT }
+      end
+    end
     fail_permanently!('WasalX handoff identity snapshot is invalid') unless raw.is_a?(Hash)
 
-    normalized = raw.each_with_object({}) { |(key, value), result| result[key.to_s] = value }
-    case normalized['state']
-    when HANDOFF_STATE_LEGACY_ABSENT
-      has_generic = %w[channel conversation_id message_id].any? do |key|
-        !self.class.normalized_handoff_text(normalized[key]).nil?
-      end
-      fail_permanently!('WasalX handoff identity snapshot is invalid') if has_generic
-
-      { 'state' => HANDOFF_STATE_LEGACY_ABSENT }
-    when HANDOFF_STATE_PRESENT
-      snapshot = {
-        'state' => HANDOFF_STATE_PRESENT,
-        'channel' => self.class.normalized_handoff_text(normalized['channel']),
-        'conversation_id' => self.class.normalized_handoff_text(normalized['conversation_id']),
-        'message_id' => self.class.normalized_handoff_text(normalized['message_id'])
-      }.compact
-      fail_permanently!('WasalX handoff identity snapshot is invalid') if snapshot.keys == ['state']
-
-      snapshot
-    else
-      fail_permanently!('WasalX handoff identity snapshot is invalid')
+    handoff = raw.transform_keys(&:to_s)
+    # A merge can reassign the article before this job loads it. Only a
+    # RatingWindow proof independently binds an older, unbound WhatsApp survey.
+    saved = handoff.slice(*binding.keys)
+    unless saved == binding || (verified_survey && saved.empty?)
+      fail_permanently!('WasalX destination changed')
     end
+
+    generic = handoff.slice(*HANDOFF_FIELDS).transform_values do |value|
+      self.class.normalized_handoff_text(value)
+    end
+    snapshot = binding.merge('state' => handoff['state']).merge(generic)
+    fail_permanently!('Invalid survey destination') if verified_survey && !self.class.whatsapp_chat?(snapshot)
+    if self.class.neutral?(snapshot)
+      fail_permanently!('WasalX native group changed') unless handoff['native_group_id'] == ticket.group_id
+      snapshot['native_group_id'] = ticket.group_id
+    end
+    self.class.outbound_destination(snapshot)
+    bind_legacy_survey_author! if verified_survey && saved.empty?
+    # A legacy WhatsApp group/chat remains authoritative across later message
+    # links. Neutral replies must still belong to the admitted conversation.
+    unless self.class.whatsapp_chat?(snapshot)
+      %w[channel conversation_id].each do |key|
+        current = self.class.optional_ticket_attribute(ticket, "wasalx_#{key}")
+        fail_permanently!('WasalX conversation changed') unless generic[key] == current
+      end
+    end
+    snapshot
   end
 
   def reply_to_article_id
@@ -270,19 +313,28 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
     )
   end
 
-  def agent_identity
+  # Older questions used the profile at first send. Never treat a native
+  # contact fallback as proof of a previously attempted display name.
+  def bind_legacy_survey_author!
+    name = current_agent_identity.fetch(:display_name)
+    fail_permanently!('Unverified rating author') if delivery_attempts.positive? && article.from != name
+    article.from = name
+  end
+
+  def current_agent_identity
     Service::Ticket::WasalxReplyContext.agent_identity(user: article.created_by, id: article.created_by_id)
   end
 
-  def agent_actor
-    user = article.created_by
-    fail_permanently!('Agent identity is missing') if user.nil?
+  def agent_identity(survey)
+    return current_agent_identity unless survey.key?(:rating)
 
-    {
-      user_id: article.created_by_id,
-      group_ids: user.group_ids_access('read'),
-      group_admin: user.permissions?('admin')
-    }
+    # The platform fingerprints this name. Authorization still uses the
+    # current user and memberships in agent_actor on every attempt.
+    Service::Ticket::WasalxReplyContext.named_agent(id: article.created_by_id, name: article.from)
+  end
+
+  def agent_actor(attachments)
+    self.class.outbound_actor(article, ticket, preferences.fetch(HANDOFF_IDENTITY_KEY), attachments: attachments)
   rescue NoMethodError, TypeError, ArgumentError
     fail_permanently!('Agent authorization context is invalid')
   end
@@ -335,10 +387,12 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   end
 
   def required_response_text(response, key)
-    value = response.fetch(key)
-    raise ArgumentError, "WasalX response #{key} is invalid" if !present_text?(value)
+    value = response[key] if response.is_a?(Hash)
+    unless value.is_a?(String) && present_text?(value) && sanitize_text(value, maximum: 255, fallback: '') == value
+      raise ArgumentError, "WasalX response #{key} is invalid"
+    end
 
-    sanitize_text(value, maximum: 255, fallback: '')
+    value
   end
 
   def update_ticket_status!(state)

@@ -30,13 +30,28 @@ class Service::Ticket::WasalxReplyContext < Service::Base
     source.id.to_s
   end
 
+  # Sign only the ticket's current update-authorized group. Broader read
+  # grants and native admin status are not authority to send a direct reply.
+  def self.neutral_actor(user:, ticket:)
+    unless user&.active && user.permissions?('ticket.agent') && !Wasalx::ServiceIdentity.automation?(user) &&
+           ticket.group_id.is_a?(Integer) && ticket.group_id.positive? && TicketPolicy.new(user, ticket).agent_update_access?
+      raise ArgumentError, 'Agent update access is required'
+    end
+
+    { user_id: user.id, group_ids: [ticket.group_id], group_admin: false }
+  end
+
   def self.agent_identity(user:, id:)
     raise ArgumentError, 'Agent identity is missing' if user.nil?
-    agent_id = Integer(id)
-    raise ArgumentError, 'Agent identity is invalid' if agent_id <= 0
-
     name = [user.respond_to?(:firstname) ? user.firstname : nil,
             user.respond_to?(:lastname) ? user.lastname : nil].compact.join(' ')
+    named_agent(id: id, name: name)
+  end
+
+  def self.named_agent(id:, name:)
+    agent_id = Integer(id)
+    raise ArgumentError, 'Agent identity is invalid' if agent_id <= 0 || !name.is_a?(String)
+
     name = name.unicode_normalize(:nfc).gsub(/[[:cntrl:]\u200B-\u200F\u202A-\u202E\u2060-\u206F]/, ' ').gsub(/\s+/, ' ').strip[0, 80]
     { id: agent_id.to_s, display_name: name.empty? ? 'Agent' : name }
   end
