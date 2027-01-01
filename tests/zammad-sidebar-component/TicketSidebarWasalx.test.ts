@@ -382,6 +382,7 @@ describe('restored native composer preview', () => {
     current.objectAttributeValues.push(
       { attribute: { name: 'wasalx_channel' }, value: 'WEB_CHAT' },
       { attribute: { name: 'wasalx_conversation_id' }, value: 'chat-1' },
+      { attribute: { name: 'wasalx_message_id' }, value: 'source-1' },
     )
     mountSidebar(false, draft.form, current)
     await tick()

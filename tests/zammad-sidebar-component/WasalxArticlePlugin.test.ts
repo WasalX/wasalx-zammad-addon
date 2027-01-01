@@ -17,6 +17,7 @@ const { default: plugin } = await import(pluginModule)
 const ticket = (attributes: Record<string, unknown>) =>
   ({
     internalId: 42,
+    group: { id: 'gid://zammad/Group/4' },
     policy: { agentReadAccess: true, update: true },
     objectAttributeValues: Object.entries(attributes).map(([name, value]) => ({
       attribute: { name },
@@ -30,6 +31,7 @@ const handoff = {
   wasalx_connection_id,
   wasalx_channel: 'WEB_CHAT',
   wasalx_conversation_id: 'chat-1',
+  wasalx_message_id: 'source-1',
 }
 const customerMessage = {
   type: { name: 'wasalx group message' },
@@ -46,6 +48,8 @@ describe('WasalX neutral text replies', () => {
     direct_text_reply: true,
     channel: 'WEB_CHAT',
     conversation_id: 'chat-1',
+    message_id: 'source-1',
+    native_group_id: 4,
   }
   const serve = (reply: unknown, status = 200) => {
     const request = vi.fn(async () => Response.json(reply, { status }))
@@ -75,6 +79,7 @@ describe('WasalX neutral text replies', () => {
       const request = serve({
         ...decision,
         channel: attributes.wasalx_channel,
+        message_id: attributes.wasalx_message_id,
         group_id:
           ('wasalx_group_id' in attributes &&
             attributes.wasalx_group_id.trim()) ||
@@ -149,6 +154,8 @@ describe('WasalX neutral text replies', () => {
     { wasalx_conversation_id: ' padded' },
     { wasalx_conversation_id: 'chat\u202e' },
     { wasalx_conversation_id: 42 },
+    { wasalx_message_id: undefined },
+    { wasalx_message_id: '  ' },
     { wasalx_message_id: 'x'.repeat(513) },
     { wasalx_group_id: 'other' },
     { wasalx_bot_state: 'BOT', wasalx_bot_keep_open: 'true' },
@@ -187,6 +194,8 @@ describe('WasalX neutral text replies', () => {
       channel: 'SOCIAL',
       conversation_id: 'chat-1',
       group_id: 'chat-1',
+      message_id: 'comment-1',
+      native_group_id: 4,
       available: true,
       keep_open: false,
     })
@@ -208,6 +217,11 @@ describe('WasalX neutral text replies', () => {
     { ticket_id: 43 },
     { channel: 'OTHER' },
     { conversation_id: 'other' },
+    { message_id: undefined },
+    { message_id: 'different' },
+    { native_group_id: undefined },
+    { native_group_id: 5 },
+    { native_group_id: '4' },
     { group_id: 'chat-1' },
     { connection_id: 'other' },
   ])(
@@ -219,6 +233,41 @@ describe('WasalX neutral text replies', () => {
       await flushPromises()
       expect(plugin.addTypes(current)).toEqual([])
       expect(plugin.addActions(current, customerMessage)).toEqual([])
+    },
+  )
+
+  test.each([
+    undefined,
+    'gid://zammad/Ticket/4',
+    'gid://zammad/Group/4x',
+    'gid://zammad/Group/0',
+  ])('rejects invalid native group %# before preflight', (id) => {
+    const request = serve(decision)
+    const current = Object.assign(ticket(handoff), { group: { id } })
+    expect(plugin.addTypes(current)).toEqual([])
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  test.each(['message', 'group'])(
+    'discards approval when the %s changes on a live ticket',
+    async (field) => {
+      const current = ticket(handoff)
+      const request = serve(decision)
+      expect(plugin.addTypes(current)).toEqual([])
+      await flushPromises()
+      const action = plugin.addActions(current, customerMessage)[0]
+      if (field === 'message')
+        Object.assign(
+          current,
+          ticket({ ...handoff, wasalx_message_id: 'source-2' }),
+        )
+      else Object.assign(current, { group: { id: 'gid://zammad/Group/9' } })
+      const openReplyForm = vi.fn()
+      action.perform(current, customerMessage, { openReplyForm })
+      await flushPromises()
+      expect(openReplyForm).not.toHaveBeenCalled()
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(plugin.addTypes(current)).toEqual([])
     },
   )
 
@@ -293,6 +342,7 @@ describe('WasalX neutral text replies', () => {
       ...handoff,
       ...base,
       wasalx_channel: 'WHATSAPP',
+      wasalx_message_id: undefined,
       wasalx_bot_state: 'BOT',
       wasalx_bot_keep_open: 'true',
     })

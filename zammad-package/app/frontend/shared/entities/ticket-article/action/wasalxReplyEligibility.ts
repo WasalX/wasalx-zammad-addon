@@ -9,6 +9,7 @@ type Destination = {
   connection_id: string
   channel: string
   conversation_id: string
+  message_id: string
   group_id?: string
 }
 
@@ -28,16 +29,22 @@ export const directTextEligible = (
 ) => {
   const id = ticket.internalId
   const user = session.useSessionStore().userId
+  const group = ticket.group?.id
+  const nativeGroupId =
+    typeof group === 'string'
+      ? Number(/^gid:\/\/zammad\/Group\/([1-9][0-9]*)$/u.exec(group)?.[1])
+      : NaN
   if (
     !ticket.policy?.agentReadAccess ||
     !ticket.policy.update ||
     !user ||
+    !Number.isSafeInteger(nativeGroupId) ||
     !Number.isSafeInteger(id) ||
     id <= 0
   )
     return false
 
-  const key = JSON.stringify([user, id, destination])
+  const key = JSON.stringify([user, id, nativeGroupId, destination])
   const current = decisions.get(ticket)
   if (current?.key === key && Date.now() < current.expires)
     return current.allowed.value
@@ -49,14 +56,18 @@ export const directTextEligible = (
   }
   decisions.set(ticket, decision)
   if (current) current.allowed.value = false
-  void loadEligibility(id, destination).then((allowed) => {
+  void loadEligibility(id, nativeGroupId, destination).then((allowed) => {
     if (decisions.get(ticket) === decision && Date.now() < decision.expires)
       decision.allowed.value = allowed
   })
   return decision.allowed.value
 }
 
-const loadEligibility = async (ticketId: number, destination: Destination) => {
+const loadEligibility = async (
+  ticketId: number,
+  nativeGroupId: number,
+  destination: Destination,
+) => {
   try {
     const response = await fetch(
       `/api/v1/wasalx/tickets/${ticketId}/reply-eligibility`,
@@ -75,6 +86,8 @@ const loadEligibility = async (ticketId: number, destination: Destination) => {
       value.connection_id === destination.connection_id &&
       value.channel === destination.channel &&
       value.conversation_id === destination.conversation_id &&
+      value.message_id === destination.message_id &&
+      value.native_group_id === nativeGroupId &&
       value.group_id === destination.group_id
     )
   } catch {

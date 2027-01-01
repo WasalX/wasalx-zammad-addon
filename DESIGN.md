@@ -23,7 +23,7 @@ Rules for the UI this package adds inside Zammad: the ticket sidebar, ticket ope
 
 ## Reply composer
 
-Use Zammad’s **Message** label and the package’s **Reply with text** action for direct text handoffs. Show the action only after the ticket’s `reply-eligibility` endpoint confirms `direct_text_reply: true` for the exact destination. The platform must authorize the destination again at send time. Ticket identifiers cannot establish public or private comment visibility. Keep attachments, quoted replies, outgoing previews and template recovery on the WhatsApp path. Leave email and notes to Zammad.
+Use Zammad’s **Message** label and the package’s **Reply with text** action for direct text handoffs. Show the action only after the ticket’s `reply-eligibility` endpoint confirms `direct_text_reply: true` for the exact destination, source message and current ticket group. The platform must authorize the destination again at send time. Ticket identifiers cannot establish public or private comment visibility. Keep attachments, quoted replies, outgoing previews and template recovery on the WhatsApp path. Leave email and notes to Zammad.
 
 ## Verify
 

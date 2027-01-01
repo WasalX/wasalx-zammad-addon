@@ -15,38 +15,25 @@ module Wasalx
     # Return only a display hint for this actor and exact server-side destination.
     # Sending still requires fresh authorization inside the article transaction.
     def direct_text_eligibility(ticket)
-      raise Exceptions::Forbidden, __('Not authorized') unless TicketPolicy.new(@actor, ticket).agent_update_access?
-
       denied = { direct_text_reply: false }
-      channel = ticket.wasalx_channel
-      return denied unless channel.is_a?(String) && Service::Ticket::WasalxPanel::CHANNEL_PATTERN.match?(channel)
-      return denied if %w[WHATSAPP EMAIL].include?(channel)
+      delivery = Service::Ticket::Article::Type::WasalxGroupMessage::Deliver
+      handoff = delivery.handoff_identity_snapshot(ticket)
+      return denied unless handoff['native_group_id'] && delivery.neutral?(handoff)
       return denied if ticket.wasalx_bot_conversation.to_s.downcase == 'true' || !ticket.wasalx_bot_state.to_s.empty?
       return denied if ticket.respond_to?(:wasalx_bot_keep_open) && ticket.wasalx_bot_keep_open == 'true'
 
-      conversation = ticket.wasalx_conversation_id
-      group = ticket.wasalx_group_id
-      group = nil if group.is_a?(String) && group.match?(/\A[[:space:]]*\z/)
-      return denied unless group.nil? || group == conversation
-      message = ticket.wasalx_message_id
-      message = nil if message.is_a?(String) && message.match?(/\A[[:space:]]*\z/)
-      return denied if conversation.nil?
-      [conversation, message].compact.each do |value|
-        return denied unless value.is_a?(String) && value.length.between?(1, 512) &&
-                             !value.match?(/\A[[:space:]]|[[:space:]]\z|[\p{Cc}\p{Cf}]/)
-      end
-
-      destination = { ticket_id: ticket.id, connection_id: uuid!(ticket.wasalx_connection_id, 'connection'),
-                      channel: channel, conversation_id: conversation, group_id: group }.compact
+      destination = delivery.outbound_destination(handoff)
+      destination[:connection_id] = uuid!(destination[:connection_id], 'connection')
+      actor = Service::Ticket::WasalxReplyContext.neutral_actor(user: @actor, ticket: ticket)
       result = Wasalx::Client.get(
         "/internal/v1/zammad/outbound/preflight?#{URI.encode_www_form(destination)}",
-        scope: 'zammad:outbound', actor: Wasalx::GroupWorkspace.actor_claims(@actor)
+        scope: 'zammad:outbound', actor: actor
       )
       return denied unless result.is_a?(Hash) && result['available'] == true && result['keep_open'] == false &&
-                           result['direct_text_reply'] == true
+                           result['direct_text_reply'] == true && delivery.handoff_identity_snapshot(ticket) == handoff
 
       destination.merge(direct_text_reply: true)
-    rescue Wasalx::Client::RequestFailed
+    rescue ArgumentError, ActionController::BadRequest, Wasalx::Client::RequestFailed
       { direct_text_reply: false }
     end
 

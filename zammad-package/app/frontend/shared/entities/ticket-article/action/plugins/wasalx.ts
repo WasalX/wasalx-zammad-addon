@@ -106,12 +106,13 @@ export const wasalxComposerKind = (ticket: TicketById) => {
     )
       return
     if (channel !== 'WHATSAPP') {
-      if (direct || keepOpen === 'true') return
+      if (!message || direct || keepOpen === 'true') return
       if (
         directTextEligible(ticket, {
           connection_id: connection.toLowerCase(),
           channel,
           conversation_id: conversation,
+          message_id: message,
           group_id: group ?? undefined,
         })
       )
