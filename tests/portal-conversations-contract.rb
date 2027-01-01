@@ -15,6 +15,14 @@ end
 module ActiveRecord
   class QueryCanceled < StandardError; end
 end
+module Arel
+  def self.sql(text) = text
+end
+class TicketPolicy
+  ReadScope = Struct.new(:actor) do
+    def resolve = actor.permitted
+  end
+end
 module ActionController
   class Base
     Helpers = Struct.new(:unused) { def strip_tags(value) = value.scan(/<[^>]*>|([^<]+)/).join }
@@ -73,7 +81,7 @@ class PortalConversationsContract < Minitest::Test
   end
 
   # Only the native queries are replaced; validation, merging, cursors and projection are the shipped code.
-  class List < Wasalx::PortalConversations
+  class FixtureList < Wasalx::PortalConversations
     def initialize(workspace:, tickets: {}, last: {}, waits: {}, emails: [], counts: { 'waiting' => 1, 'mine' => 1, 'all' => 1 }, **options)
       super(**options)
       @workspace = workspace
@@ -86,12 +94,21 @@ class PortalConversationsContract < Minitest::Test
 
     def bounded = yield
     def owned_group_references = []
-    def ticket_counts_page = @native_counts
     def team_names(ids) = ids.include?('7') ? { '7' => 'Partners' } : {}
     def last_messages(_ids) = @last
     def waiting(_ids) = @waits
     def tags(_ids) = { 1 => ['VIP'] }
     def email_ids(_ids) = @emails
+
+    def describe_tickets(ids)
+      ids.to_h { |id| [id.to_s, ticket_item(@tickets.fetch(id).first, @last[id], @waits[id], tags(ids).fetch(id, []), @emails.include?(id))] }
+    end
+  end
+
+  class List < FixtureList
+    private
+
+    def ticket_counts_page = @native_counts
 
     def ticket_page
       return longest_ticket_waits if longest_wait?
@@ -113,9 +130,45 @@ class PortalConversationsContract < Minitest::Test
       end
       rows.first(limit + 1)
     end
+  end
 
-    def describe_tickets(ids)
-      ids.to_h { |id| [id.to_s, ticket_item(@tickets.fetch(id).first, @last[id], @waits[id], tags(ids).fetch(id, []), @emails.include?(id))] }
+  # Exercise the shipped page, keyset and counts against the same scoped records.
+  class NativeList < FixtureList
+    private
+
+    def state(scope, closed:) = scope.where(closed: closed)
+    def last_message_sql = 'last_message'
+    def sender_id(name) = name
+    def article_type_id(name) = name
+    def limit_next_query! = nil
+  end
+
+  Agent = Struct.new(:id, :permitted) do
+    def group_ids_access(mode) = mode == 'read' ? [3] : []
+  end
+
+  class Scope < Array
+    def joins(*) = self
+    def order(*) = Scope.new(sort_by { |row| row.values_at(:at, :id) }.reverse)
+    def limit(size) = Scope.new(first(size))
+    def pluck(*) = map { |row| row.values_at(:id, :at) }
+    def or(other) = Scope.new(self | other)
+
+    def where(sql = nil, *bind, **columns)
+      Scope.new(select do |row|
+        case sql
+        when nil then columns.all? { |key, value| Array(value).include?(row.fetch(key)) }
+        when Wasalx::PortalConversations::WHATSAPP then row[:whatsapp]
+        when Wasalx::PortalConversations::DIRECT then row[:direct]
+        when "NOT (#{Wasalx::PortalConversations::WHATSAPP})" then !row[:whatsapp]
+        when "NOT (#{Wasalx::PortalConversations::GENERIC_CHANNEL_SQL})" then !row[:channel]
+        when /SELECT article.type_id/ then row[:type] == bind.fetch(0)
+        when /UPPER\(BTRIM\(tickets.wasalx_channel.* = \?\z/ then row[:channel] == bind.fetch(0)
+        when 'last_message.sender_id = ?' then row[:sender] == bind.fetch(0)
+        when /tickets.id\) < / then (row.values_at(:at, :id) <=> ["#{bind.fetch(0)}Z", bind.fetch(1)]).negative?
+        else raise "Unexpected condition: #{sql}"
+        end
+      end)
     end
   end
 
@@ -230,10 +283,10 @@ class PortalConversationsContract < Minitest::Test
     waits = { 1 => { since: at(4), count: 3 } }
     native = ticket(1, **direct, owner: Person.new(id: 12, fullname: 'Agent One'), owner_id: 12, wasalx_bot_state: 'HUMAN', wasalx_delivery_status: 'FAILED_TERMINAL')
     page = list(workspace: Workspace.new(items: [group(GROUPS[0], at(1))]), tickets: { 1 => [native, at(5)] }, last: last, waits: waits).list
-    assert_equal({ kind: 'private', id: '1', ticket_number: '1001', title: 'Case 1', name: 'Synthetic customer', preview: 'Hello', last_sender: 'customer',
+    assert_equal({ kind: 'private', channel: 'WHATSAPP', id: '1', ticket_number: '1001', title: 'Case 1', name: 'Synthetic customer', preview: 'Hello', last_sender: 'customer',
       last_at: at(5), waiting_since: at(4), unread: 3, state: 'open', closed: false, team: 'Support', team_id: '3', owner: 'Agent One', owner_id: '12',
       mine: true, bot: false, tags: ['VIP'], connection_id: CONNECTION, connection_name: 'Main line', delivery_failed: true }, page[:items][0])
-    assert_equal({ kind: 'group', id: GROUPS[0], ticket_number: nil, title: 'Branch', name: 'Branch', preview: 'Yasir: When will it be back?',
+    assert_equal({ kind: 'group', channel: 'WHATSAPP', id: GROUPS[0], ticket_number: nil, title: 'Branch', name: 'Branch', preview: 'Yasir: When will it be back?',
       last_sender: 'customer', last_at: at(1), waiting_since: at(1), unread: 2, state: nil, closed: false, team: 'Partners', team_id: '7', owner: nil,
       owner_id: nil, mine: false, bot: false, tags: [], connection_id: CONNECTION, connection_name: 'Main line', delivery_failed: false }, page[:items][1])
     assert_nil page[:next_cursor]
@@ -262,6 +315,7 @@ class PortalConversationsContract < Minitest::Test
       5 => [ticket(5, wasalx_channel: 'WEBCHAT', wasalx_conversation_id: 'wc-1'), at(1)]
     }
     items = list(tickets: tickets, emails: [1, 4, 5]).list[:items]
+    assert_equal %w[EMAIL WHATSAPP WHATSAPP TELEGRAM WEBCHAT], items.map { |item| item[:channel] }
     assert_equal %w[email private other other other], items.map { |item| item[:kind] }
     assert_equal [nil, CONNECTION, CONNECTION, nil, nil], items.map { |item| item[:connection_id] }
     assert_equal [nil, 'Main line', 'Main line', nil, nil], items.map { |item| item[:connection_name] }
@@ -286,6 +340,79 @@ class PortalConversationsContract < Minitest::Test
 
     assert_match(/wasalx_channel/, Wasalx::PortalConversations::WHATSAPP)
     assert_match(/wasalx_channel/, Wasalx::PortalConversations::GENERIC_CHANNEL_SQL)
+  end
+
+  def channel_page(input, workspace: Workspace.new(items: [group(GROUPS.first, at(6))]))
+    tickets = {
+      1 => [ticket(1, wasalx_channel: ' chat_2 ', owner_id: 12), at(2)],
+      2 => [ticket(2, **direct), at(3)],
+      3 => [ticket(3, **direct, wasalx_channel: 'CHAT_2'), at(2)],
+      4 => [ticket(4), at(4)],
+      5 => [ticket(5, wasalx_channel: 'EMAIL'), at(5)],
+      6 => [ticket(6, wasalx_channel: 'CHAT_2', group_id: 7), at(7)],
+      7 => [ticket(7, wasalx_channel: 'CHAT_2'), at(8)],
+      8 => [ticket(8, wasalx_channel: 'WHATSAPP'), at(1)]
+    }
+    emails = [3, 4]
+    permitted = tickets.except(7).map do |id, (record, at)|
+      { id: id, at: at, group_id: record.group_id, closed: false, owner_id: record.owner_id, sender: id == 1 ? 'Customer' : 'Agent',
+        channel: record.wasalx_channel&.strip&.upcase, whatsapp: id == 2, direct: [2, 3].include?(id), type: emails.include?(id) ? 'email' : 'note' }
+    end
+    NativeList.new(actor: Agent.new(12, Scope.new(permitted)), workspace: workspace, tickets: tickets, emails: emails,
+      input: { 'view' => 'all' }.merge(input)).list
+  end
+
+  def test_channel_applies_before_paging_and_counts_within_both_read_scopes
+    workspace = Workspace.new(items: [group(GROUPS.first, at(6))])
+    filter = { 'channel' => 'CHAT_2', 'limit' => 1 }
+    first = channel_page(filter, workspace: workspace)
+    assert_equal [['3', 'CHAT_2', 'other', nil]], first[:items].map { |item| item.values_at(:id, :channel, :kind, :connection_id) }
+    assert_equal({ 'waiting' => 1, 'mine' => 1, 'all' => 2 }, first[:counts])
+    assert_equal 0, workspace.requests.fetch(0)[:limit]
+    refute workspace.requests.fetch(0).key?(:owned)
+    refute_nil first[:next_cursor]
+    second = channel_page(filter.merge('cursor' => first[:next_cursor]))
+    assert_equal [['1', 'CHAT_2']], second[:items].map { |item| item.values_at(:id, :channel) }
+    assert_equal first[:counts], second[:counts]
+    assert_nil second[:next_cursor]
+    assert_empty channel_page(filter.merge('team_id' => '7'))[:items]
+    assert_empty channel_page(filter.merge('kind' => 'private'))[:items]
+    assert_empty channel_page(filter.merge('kind' => 'group'))[:items]
+    assert_empty channel_page({ 'channel' => 'A' * 64 })[:items]
+  end
+
+  def test_channel_preserves_native_email_and_whatsapp_kind_filters
+    whatsapp = channel_page({ 'channel' => 'WHATSAPP' })
+    assert_equal [GROUPS.first, '2', '8'], whatsapp[:items].map { |item| item[:id] }
+    assert_equal 3, whatsapp[:counts]['all']
+    assert_equal ['2'], channel_page({ 'channel' => 'WHATSAPP', 'kind' => 'private' })[:items].map { |item| item[:id] }
+    assert_equal [GROUPS.first], channel_page({ 'channel' => 'WHATSAPP', 'kind' => 'group' })[:items].map { |item| item[:id] }
+    email = channel_page({ 'channel' => 'EMAIL' })
+    assert_equal [%w[5 other EMAIL], %w[4 email EMAIL]], email[:items].map { |item| item.values_at(:id, :kind, :channel) }
+    assert_equal 2, email[:counts]['all']
+    assert_equal ['4'], channel_page({ 'channel' => 'EMAIL', 'kind' => 'email' })[:items].map { |item| item[:id] }
+    assert_empty channel_page({ 'channel' => 'CHAT_2', 'kind' => 'email' })[:items]
+  end
+
+  def test_unknown_or_invalid_stored_channels_never_leak_or_fall_back_to_another_channel
+    tickets = { 1 => [ticket(1), at(1)], 2 => [ticket(2, **direct, wasalx_channel: 'bad value'), at(2)] }
+    items = list(tickets: tickets, emails: [2]).list[:items]
+    assert_equal %w[other other], items.map { |item| item[:kind] }
+    items.each { |item| refute item.key?(:channel) }
+  end
+
+  def test_channel_does_not_bypass_group_authorization
+    workspace = Workspace.new(error: Wasalx::Client::PermanentRequestFailed.new('synthetic', http_status: 403))
+    error = assert_raises(Wasalx::Client::PermanentRequestFailed) { channel_page({ 'channel' => 'CHAT_2' }, workspace: workspace) }
+    assert_equal 403, error.http_status
+  end
+
+  def test_invalid_channel_is_rejected_before_any_query
+    workspace = Workspace.new
+    [nil, false, 1, [], {}, '', ' chat', 'chat', '1A', '_A', 'A-B', "A\n", "X' OR 1=1", 'A' * 65].each do |channel|
+      assert_raises(ArgumentError) { list({ 'channel' => channel }, workspace: workspace).list }
+    end
+    assert_empty workspace.requests
   end
 
   def test_unowned_and_closed_cases_do_not_claim_an_owner_or_a_waiting_customer
