@@ -559,8 +559,10 @@ test('runtime hook mirrors Zammad after-commit/job/service conventions without p
   assert.match(deliver, /conversation_id: handoff\['conversation_id'\]/)
   assert.match(deliver, /message_id: handoff\['message_id'\]/)
   const outboundPayload =
-    deliver.match(/def outbound_payload\(attachments\)[\s\S]*?\n  end/u)?.[0] ??
-    ''
+    deliver.match(
+      /def outbound_payload\(attachments, survey\)[\s\S]*?\n  end/u,
+    )?.[0] ?? ''
+  assert.ok(outboundPayload)
   assert.doesNotMatch(
     outboundPayload,
     /ticket\.wasalx_(channel|conversation_id|message_id)/u,
