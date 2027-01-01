@@ -352,6 +352,17 @@ module Wasalx
       { adapter: direction == 'inbound' ? 'imap' : 'smtp', options: options }
     end
 
+    # Provider logins ignore case here. Password reuse still requires the exact user.
+    def inbound_identity(options)
+      inbound = options.dig(:inbound, :options) || {}
+      host = inbound[:host].to_s.downcase
+      user = inbound[:user].to_s
+      user = user.downcase if MailboxOauth::HOSTS.each_value.any? { |imap, _smtp| imap == host }
+      # Native IMAP defaults to INBOX. Only that mailbox is case-insensitive (RFC 9051).
+      folder = inbound[:folder].presence || 'INBOX'
+      [host, user, folder.to_s.casecmp?('INBOX') ? 'INBOX' : folder]
+    end
+
     def save_config(channel)
       # Native mailbox creation is rare: one admission lock keeps duplicate address/account
       # checks and their writes atomic across distinct operation IDs and destination teams.
@@ -372,9 +383,9 @@ module Wasalx
         options = { inbound: transport(config['inbound'], 'inbound', channel&.options&.dig(:inbound)),
                     outbound: transport(config['outbound'], 'outbound', channel&.options&.dig(:outbound)) }
       end
+      identity = inbound_identity(options)
       duplicate = Channel.where(area: 'Email::Account').where.not(id: channel&.id).any? do |other|
-        inbound = other.options.dig(:inbound, :options) || {}
-        inbound.values_at(:host, :user, :folder) == options[:inbound][:options].values_at(:host, :user, :folder)
+        inbound_identity(other.options) == identity
       end
       addresses = EmailAddress.where('lower(email) = ?', email)
       addresses = addresses.where.not(channel_id: channel.id) if channel

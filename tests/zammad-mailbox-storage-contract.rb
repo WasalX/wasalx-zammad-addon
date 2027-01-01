@@ -382,6 +382,67 @@ class MailboxStorageContractTest < Minitest::Test
     assert_equal 1, StorageFixture.addresses.size
   end
 
+  %w[google_workspace microsoft_365].each do |provider|
+    %w[password oauth].each do |first|
+      define_method("test_#{provider}_rejects_aliased_inbox_with_#{first}_first") do
+        allow_providers
+        draft = oauth(provider)
+        draft['input']['operation_id'] = @operation.succ
+        config = @envelope['input']['config']
+        config['email'] = 'alias@example.test'
+        config['inbound'].merge!('host' => Wasalx::MailboxOauth::HOSTS.fetch(provider).first,
+                                 'user' => 'Owned@Example.TEST', 'folder' => 'Inbox')
+        initial, duplicate = first == 'password' ? [@envelope, draft] : [draft, @envelope]
+        assert_equal 'APPLIED', invoke(initial).fetch(:state)
+        original = show
+        assert_raises(Wasalx::PortalMailboxAdministration::Conflict) { invoke(duplicate) }
+        assert_equal original, show
+        assert_equal 1, StorageFixture.rows.size
+        assert_equal 1, StorageFixture.addresses.size
+        assert_equal [initial['input']['operation_id']], StorageFixture.receipts.map { |row| row[:operation_id] }
+      end
+    end
+  end
+
+  def test_native_inbox_default_and_host_case_cannot_hide_an_existing_account
+    allow_providers
+    draft = oauth
+    draft['input']['operation_id'] = @operation.succ
+    @envelope['input']['config']['email'] = 'alias@example.test'
+    @envelope['input']['config']['inbound'].merge!('host' => 'imap.gmail.com', 'user' => 'owned@example.test')
+    invoke
+    inbound = StorageFixture.mailbox.options.dig(:inbound, :options)
+    inbound[:host] = 'IMAP.GMAIL.COM'
+    inbound.delete(:folder)
+    assert_raises(Wasalx::PortalMailboxAdministration::Conflict) { invoke(draft) }
+    assert_equal 1, StorageFixture.receipts.size
+  end
+
+  def test_alias_can_fetch_a_different_folder_on_the_same_provider_account
+    allow_providers
+    invoke(oauth)
+    @envelope['input']['operation_id'] = @operation.succ
+    @envelope['input']['config']['email'] = 'alias@example.test'
+    @envelope['input']['config']['inbound'].merge!('host' => 'imap.gmail.com', 'user' => 'owned@example.test',
+                                                  'folder' => 'Inbox/Support')
+    assert_equal 'APPLIED', invoke.fetch(:state)
+    assert_equal ['INBOX', 'Inbox/Support'], StorageFixture.rows.map { |row| row.dig(:inbound, :options, :folder) }
+    assert_equal 2, StorageFixture.receipts.size
+  end
+
+  { 'folder' => 'support', 'user' => 'OWNED' }.each do |key, value|
+    define_method("test_password_mailboxes_preserve_case_sensitive_#{key}") do
+      config = @envelope['input']['config']
+      config['inbound']['folder'] = 'Support'
+      invoke
+      @envelope['input']['operation_id'] = @operation.succ
+      config['email'] = 'alias@example.test'
+      config['inbound'][key] = value
+      assert_equal 'APPLIED', invoke.fetch(:state)
+      assert_equal 2, StorageFixture.receipts.size
+    end
+  end
+
   def test_marker_requires_exact_paired_profile_address_and_active_team
     allow_providers
     invoke(oauth)
