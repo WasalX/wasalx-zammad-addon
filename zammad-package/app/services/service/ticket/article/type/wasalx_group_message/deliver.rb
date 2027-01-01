@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 # Copyright (c) 2026 WasalX
+require_relative '../../../../../../../lib/wasalx/rating_window'
+
 class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Base
   ARTICLE_TYPE = 'wasalx group message'.freeze
   MAX_ATTACHMENTS = 10
@@ -70,13 +72,14 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
 
         begin
           validate_article!
-          validate_ticket!
+          survey = Wasalx::RatingWindow.for_delivery(article, ticket)
+          validate_ticket! unless survey[:rating_invalidated]
           attachments = attachment_descriptors
           begin_delivery!
 
           response = Wasalx::Client.post(
             '/internal/v1/zammad/outbound',
-            outbound_payload(attachments),
+            outbound_payload(attachments).merge(survey),
             scope: 'zammad:outbound',
             actor: agent_actor
           )

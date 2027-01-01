@@ -23,6 +23,13 @@ class WasalxTicketStateJob < ApplicationJob
       article = Ticket::Article.find_by(id: article_id)
       preferences = article&.preferences || {}
       delivery_id = preferences['wasalx_delivery_id'] || preferences[:wasalx_delivery_id]
+      # An expired survey without a native intent has no admission to wait for.
+      # Keep the existing barrier for every ordinary reply, including failures.
+      if preferences['wasalx_delivery_state'] == 'FAILED_TERMINAL' && delivery_id.to_s.empty? &&
+         preferences['wasalx_native_reply_intent_id'].to_s.empty? &&
+         WasalxRatingRequest.find_by(article_id: article_id)&.ticket_id.to_s == normalized[:ticket_id].to_s
+        next
+      end
       unless article && article.ticket_id.to_s == normalized[:ticket_id].to_s &&
              article.wasalx_agent_outbound? && !delivery_id.to_s.strip.empty?
         raise Wasalx::Client::TemporaryRequestFailed, 'WasalX reply admission is pending'
