@@ -92,10 +92,18 @@ jobs:
         run: |
           revision=$(jq -er .revision zammad-upstream.json)
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-          for file in lib/sessions/event/base.rb lib/websocket_server.rb; do
+          for file in lib/sessions/event/base.rb lib/websocket_server.rb \
+            app/models/channel/driver/{base_email_inbound,base_email_outbound,imap,smtp}.rb; do
             mkdir -p "$RUNNER_TEMP/native/$(dirname "$file")"
             curl --retry 3 --retry-max-time 60 --connect-timeout 5 --max-time 15 --remove-on-error -fsS \
               "https://raw.githubusercontent.com/zammad/zammad/$revision/$file" -o "$RUNNER_TEMP/native/$file"
+          done
+
+          # Mail 2.9.1 from the pinned Zammad Gemfile.lock. Exercise its real SMTP session boundary.
+          for file in mail/smtp_envelope.rb mail/network/delivery_methods/{smtp,smtp_connection}.rb; do
+            mkdir -p "$RUNNER_TEMP/native/$(dirname "$file")"
+            curl --retry 3 --retry-max-time 60 --connect-timeout 5 --max-time 15 --remove-on-error -fsS \
+              "https://raw.githubusercontent.com/mikel/mail/d645d7b5b7d03218b0bc8971ef041c991a63f5f7/lib/$file" -o "$RUNNER_TEMP/native/$file"
           done
 
       - name: Run package and Ruby contract tests
@@ -103,6 +111,7 @@ jobs:
           WASALX_TEST_NATIVE_ROOT: ${{ runner.temp }}/native
         run: |
           pnpm run test:package
+          ruby tests/zammad-mailbox-oauth-contract.rb
           ruby tests/portal-delegation-test.rb
           ruby tests/portal-mail-delivery-contract.rb
           ruby tests/zammad-redis-tls.test.rb
