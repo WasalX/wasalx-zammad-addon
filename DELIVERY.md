@@ -32,6 +32,12 @@ The Ruby contract tests need more than `pnpm install`:
 - The platform contracts that the `Fetch pinned platform test contracts` step in [CI](.github/workflows/ci.yml) downloads. Run that step's commands from the repository root. Git ignores the fetched files.
 - Optional: the upstream Zammad files from the next CI step, with `WASALX_TEST_NATIVE_ROOT` set to their folder. Without them, the membership contract skips its native transport case. CI always runs it.
 
+## Portal inbox compatibility
+
+[`CONVERSATION_LIST`](zammad-package/lib/wasalx/portal_conversations.rb) accepts an optional `channel` key matching `^[A-Z][A-Z0-9_]{0,63}$`. Omit it for all channels. It intersects with `kind` and the other filters before pagination and open-view counts. Keep the same filters when following a cursor.
+
+Rows include `channel` when known. Explicit `wasalx_channel` keys are trimmed and uppercased. Legacy WhatsApp cases and authorized group chats use `WHATSAPP`, and native email cases use `EMAIL`. A generic handoff keeps `kind: "other"` even when its first article is email. Unknown or malformed channel metadata is omitted. Upgrade the add-on before sending the new filter because older packages reject unknown keys.
+
 ## Releases and DEV promotion
 
 Raise `version` in [package-source.json](zammad-package/package-source.json) whenever packaged files change, so one version never has two digests.

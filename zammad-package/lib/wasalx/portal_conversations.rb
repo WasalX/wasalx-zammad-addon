@@ -16,13 +16,17 @@ module Wasalx
     COUNT_LIMIT = 1000
     UNREAD_LIMIT = 100
     PREVIEW_LIMIT = 160
-    FILTERS = %w[view unassigned kind closed team_id connection_id tag query cursor limit].freeze
+    FILTERS = %w[view unassigned kind channel closed team_id connection_id tag query cursor limit].freeze
     OPEN_TYPES = ['new', 'open', 'pending reminder', 'pending action'].freeze
     STAMP = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z\z/
+    CHANNEL_KEY = /\A[A-Z][A-Z0-9_]{0,63}\z/
+    EMAIL_CHANNEL = 'EMAIL'.freeze
     WHATSAPP_CHANNEL = 'WHATSAPP'.freeze
-    WHATSAPP_CHANNEL_SQL = "(COALESCE(BTRIM(tickets.wasalx_channel), '') = '' OR UPPER(BTRIM(tickets.wasalx_channel)) = 'WHATSAPP')".freeze
+    # Match String#strip and ASCII upcasing even on databases with a different locale.
+    CHANNEL_SQL = %q{UPPER(BTRIM(tickets.wasalx_channel, E' \t\n\r\f\013') COLLATE "C")}.freeze
+    GENERIC_CHANNEL_SQL = "(COALESCE(#{CHANNEL_SQL}, '') <> '')".freeze
+    WHATSAPP_CHANNEL_SQL = "COALESCE(#{CHANNEL_SQL}, '') IN ('', '#{WHATSAPP_CHANNEL}')".freeze
     WHATSAPP = "(COALESCE(tickets.wasalx_connection_id, '') <> '' AND #{WHATSAPP_CHANNEL_SQL})".freeze
-    GENERIC_CHANNEL_SQL = "(COALESCE(BTRIM(tickets.wasalx_channel), '') <> '')".freeze
     DIRECT = "(COALESCE(tickets.wasalx_bot_conversation, '') = 'true' OR COALESCE(tickets.wasalx_bot_state, '') <> '')".freeze
     GROUP_REFERENCE = "(COALESCE(tickets.wasalx_connection_id, '') || ' ' || COALESCE(tickets.wasalx_group_id, ''))".freeze
     LAST_AT = 'COALESCE(last_message.created_at, tickets.created_at)'.freeze
@@ -95,6 +99,7 @@ module Wasalx
       raise ArgumentError unless (@input.keys - FILTERS).empty? && %w[all waiting mine].include?(@input['view'])
       raise ArgumentError unless %w[unassigned closed].all? { |key| [nil, true, false].include?(@input[key]) }
       raise ArgumentError unless [nil, 'private', 'group', 'email'].include?(@input['kind'])
+      raise ArgumentError if @input.key?('channel') && !(@input['channel'].is_a?(String) && CHANNEL_KEY.match?(@input['channel']))
       raise ArgumentError unless limit.is_a?(Integer) && (1..100).cover?(limit)
       raise ArgumentError if @input.key?('team_id') && !(@input['team_id'].is_a?(String) && @input['team_id'].match?(/\A[1-9][0-9]{0,15}\z/))
       raise ArgumentError if @input.key?('connection_id') && !(@input['connection_id'].is_a?(String) && PortalDelegation::UUID.match?(@input['connection_id']))
@@ -167,7 +172,7 @@ module Wasalx
 
     # Group chats have no tags and never close. Their identities and the number names are needed for every list.
     def group_page(group_workspace)
-      matching = tag.nil? && [nil, 'group'].include?(@input['kind'])
+      matching = tag.nil? && [nil, 'group'].include?(@input['kind']) && [nil, WHATSAPP_CHANNEL].include?(@input['channel'])
       request = { limit: matching ? (closed_view? ? 1 : limit + 1) : 0, view: @input['view'].upcase, unassigned: @input['unassigned'] == true }
       request[:team_id] = @input['team_id'] if @input['team_id']
       request[:connection_id] = @input['connection_id'] if @input['connection_id']
@@ -218,13 +223,29 @@ module Wasalx
       scope = scope.where("NOT (#{WHATSAPP} AND NOT #{DIRECT} AND #{GROUP_REFERENCE} IN (?))", @covered) if @covered.any? && query.nil?
       case @input['kind']
       when 'private' then scope = scope.where(WHATSAPP).where(DIRECT)
-      when 'email' then scope = scope.where("NOT (#{WHATSAPP})").where("NOT (#{GENERIC_CHANNEL_SQL})").where("(#{first_type_sql}) = ?", article_type_id('email'))
+      when 'email' then scope = native_email(scope)
       end
+      scope = by_channel(scope, @input['channel']) if @input['channel']
       scope = scope.where(owner_id: [nil, 1]) if @input['unassigned'] == true
       scope = scope.where(group_id: @input['team_id'].to_i) if @input['team_id']
       scope = scope.where(wasalx_connection_id: @input['connection_id'].downcase) if @input['connection_id']
       scope = scope.where(id: Tag.where(tag_object_id: tag_object_id, tag_item_id: Tag::Item.where(name_downcase: tag.downcase).select(:id)).select(:o_id)) if tag
       query ? search(scope) : scope
+    end
+
+    def native_email(scope)
+      scope.where("NOT (#{WHATSAPP})").where("NOT (#{GENERIC_CHANNEL_SQL})").where("(#{first_type_sql}) = ?", article_type_id('email'))
+    end
+
+    # Explicit handoff keys coexist with native email and pre-handoff WhatsApp cases.
+    # Both alternatives keep the same actor, group and kind restrictions.
+    def by_channel(scope, channel)
+      explicit = scope.where("#{CHANNEL_SQL} = ?", channel)
+      case channel
+      when WHATSAPP_CHANNEL then explicit.or(scope.where(WHATSAPP))
+      when EMAIL_CHANNEL then explicit.or(native_email(scope))
+      else explicit
+      end
     end
 
     def search(scope)
@@ -325,8 +346,9 @@ module Wasalx
     end
 
     def ticket_item(ticket, last, wait, labels, email)
+      channel = ticket_channel(ticket)
       whatsapp = whatsapp_ticket?(ticket)
-      generic = generic_channel_ticket?(ticket)
+      generic = channel.present?
       direct = whatsapp && (ticket.wasalx_bot_conversation.to_s == 'true' || ticket.wasalx_bot_state.present?)
       closed = closed?(ticket)
       owned = ticket.owner_id.present? && ticket.owner_id != 1
@@ -338,7 +360,9 @@ module Wasalx
              else
                email ? 'email' : 'other'
              end
-      { kind: kind,
+      channel ||= WHATSAPP_CHANNEL if whatsapp
+      channel ||= EMAIL_CHANNEL if kind == 'email'
+      item = { kind: kind,
         id: ticket.id.to_s, ticket_number: ticket.number, title: ticket.title, name: ticket.customer&.fullname.presence || ticket.title,
         preview: last&.fetch(:preview), last_sender: last&.fetch(:sender),
         last_at: (last ? last[:at] : ticket.created_at).utc.iso8601(6),
@@ -349,12 +373,14 @@ module Wasalx
         connection_id: whatsapp ? ticket.wasalx_connection_id.presence : nil,
         connection_name: whatsapp ? @connections[ticket.wasalx_connection_id.to_s] : nil,
         delivery_failed: failed }
+      item[:channel] = channel if channel && CHANNEL_KEY.match?(channel)
+      item
     end
 
     def group_item(group, teams)
       preview = preview_text(group['preview'])
       preview = preview_text("#{group['author']}: #{preview}") if preview && group['author'].present?
-      { kind: 'group', id: group.fetch('id'), ticket_number: nil, title: group.fetch('name'), name: group.fetch('name'),
+      { kind: 'group', channel: WHATSAPP_CHANNEL, id: group.fetch('id'), ticket_number: nil, title: group.fetch('name'), name: group.fetch('name'),
         preview: preview, last_sender: group['last_sender'], last_at: group.fetch('last_at'),
         waiting_since: group['waiting_since'], unread: group.fetch('unread_count'), state: nil, closed: false,
         team: teams[group['team_id']], team_id: teams.key?(group['team_id']) ? group['team_id'] : nil, owner: nil, owner_id: nil,
@@ -422,7 +448,7 @@ module Wasalx
       return nil unless ticket.respond_to?(:wasalx_channel)
 
       value = ticket.wasalx_channel.to_s.strip
-      value.empty? ? nil : value.upcase
+      value.empty? ? nil : value.upcase(:ascii)
     end
 
     def whatsapp_ticket?(ticket)
@@ -430,10 +456,6 @@ module Wasalx
 
       channel = ticket_channel(ticket)
       channel.nil? || channel == WHATSAPP_CHANNEL
-    end
-
-    def generic_channel_ticket?(ticket)
-      ticket_channel(ticket).present?
     end
 
     def whatsapp_context(ticket)
