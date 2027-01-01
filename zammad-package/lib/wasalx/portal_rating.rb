@@ -4,6 +4,7 @@ require 'digest'
 require 'json'
 require 'time'
 require_relative 'portal_setup_receipts'
+require_relative 'rating_window'
 
 module Wasalx
   # Settings, the one question after a private WhatsApp case closes, and its answer.
@@ -34,9 +35,11 @@ module Wasalx
         WasalxRatingRequest.transaction(requires_new: true) do
           next capture_close(ticket, close_key) if closed
 
+          # The ticket lock serializes this with the one active question.
+          asked = WasalxRatingRequest.find_by(ticket_id: ticket.id, state: 'ASKED')
           WasalxRatingRequest.where(ticket_id: ticket.id, state: %w[PENDING ASKED])
                              .update_all(state: 'EXPIRED', updated_at: Time.now.utc)
-          nil
+          asked&.article_id if asked&.delivery_window
         end
       rescue StandardError => e
         Rails.logger.error("event=wasalx_rating_state_failed ticket_id=#{ticket.id} error=#{e.class.name}")
@@ -103,11 +106,16 @@ module Wasalx
       def capture_close(ticket, close_key)
         current = settings
         return unless current[:enabled] && private_chat?(ticket)
-        return unless current[:team_ids].empty? || current[:team_ids].include?(ticket.group_id.to_s)
+        return unless team_enabled?(current, ticket)
 
         WasalxRatingRequest.create!(ticket_id: ticket.id, close_key: close_key, state: 'PENDING',
+                                    delivery_window: { 'destination_sha256' => RatingWindow.destination(ticket) },
                                     group_id: ticket.group_id, owner_id: ticket.owner_id,
                                     closed_by_id: ticket.updated_by_id).id
+      end
+
+      def team_enabled?(current, ticket)
+        current[:team_ids].empty? || current[:team_ids].include?(ticket.group_id.to_s)
       end
 
       # A person still owns the chat. Bot, group and email cases are never asked.
@@ -127,14 +135,38 @@ module Wasalx
         author = question_author(request, ticket)
         # Without an answer there is nothing to rate, and the question would become the first response.
         return skip(request) unless current[:enabled] && author && closed?(ticket) && private_chat?(ticket) &&
-                                    ticket.first_response_at.present?
+                                    ticket.first_response_at.present? && team_enabled?(current, ticket)
 
-        body = current.fetch(arabic?(ticket) ? :question_ar : :question_en)
+        preview = RatingWindow.preview(request, ticket)
+        destination = RatingWindow.destination(ticket)
+        # Pending rows from the previous package still have a signed platform
+        # preview available. Never infer a deadline for a committed article.
+        return skip(request) if request.delivery_window && request.delivery_window['destination_sha256'] != destination
+
+        message = latest_customer_message(ticket)
+        body = current.fetch(message&.body.to_s.match?(/\p{Arabic}/) ? :question_ar : :question_en)
         UserInfo.with_user_id(author.id) do
-          # The preview refuses when a normal reply is no longer allowed, before anything is stored.
-          ReplyPreview.new(actor: author).call(ticket_id: ticket.id.to_s, body: body, internal: false,
-                                               has_attachments: false)
-          Transaction.execute { store_question(request, ticket, author, body) }
+          response = ReplyPreview.new(actor: author).call(ticket_id: ticket.id.to_s, body: body, internal: false,
+                                                           has_attachments: false, rating: preview)
+          next skip(request) unless response.is_a?(Hash) && response['rating'].is_a?(Hash) && response['rating']['expires_at']
+
+          rating = RatingWindow.proof(preview, response.fetch('rating'))
+          Transaction.execute do
+            ticket.lock!
+            request.lock!
+            next unless request.state == 'PENDING'
+
+            # Preview ran without locks. Do not apply its result to a different
+            # close, recipient, customer turn, team or settings revision.
+            raise ArgumentError unless closed?(ticket) && private_chat?(ticket) && ticket.first_response_at.present?
+            raise ArgumentError unless request.group_id == ticket.group_id && settings[:version] == current[:version]
+            raise ArgumentError unless question_author(request, ticket)&.id == author.id
+            raise ArgumentError unless RatingWindow.preview(request, ticket) == preview && RatingWindow.destination(ticket) == destination
+            raise ArgumentError unless latest_customer_message(ticket)&.id == message&.id
+
+            RatingWindow.require_open!(rating)
+            store_question(request, ticket, author, body, rating, destination)
+          end
         end
       rescue StandardError => e
         # Never ask later or twice. The question and its state commit together, so
@@ -143,17 +175,14 @@ module Wasalx
         skip(request)
       end
 
-      def store_question(request, ticket, author, body)
-        ticket.lock!
-        request.lock!
-        return unless request.state == 'PENDING' && closed?(ticket)
-
+      def store_question(request, ticket, author, body, rating, destination)
         article = Ticket::Article.create!(
           ticket_id: ticket.id, type: Ticket::Article::Type.lookup(name: 'wasalx group message'),
           sender: Ticket::Article::Sender.lookup(name: 'Agent'), internal: false, body: body,
           content_type: 'text/plain', created_by_id: author.id, updated_by_id: author.id
-        )
-        request.update!(state: 'ASKED', article_id: article.id, asked_at: article.created_at)
+        ) { |record| record.bind_wasalx_rating!(rating) }
+        window = rating.except('closed_at').merge('destination_sha256' => destination)
+        request.update!(state: 'ASKED', article_id: article.id, asked_at: article.created_at, delivery_window: window)
       end
 
       def skip(request)
@@ -171,11 +200,10 @@ module Wasalx
         nil
       end
 
-      def arabic?(ticket)
-        message = Ticket::Article.where(
+      def latest_customer_message(ticket)
+        Ticket::Article.where(
           ticket_id: ticket.id, internal: false, sender_id: Ticket::Article::Sender.lookup(name: 'Customer').id
         ).order(id: :desc).first
-        message&.body.to_s.match?(/\p{Arabic}/)
       end
     end
 

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 # Copyright (c) 2026 WasalX
+require_relative '../../../../../../../lib/wasalx/rating_window'
+
 class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Base
   ARTICLE_TYPE = 'wasalx group message'.freeze
   MAX_ATTACHMENTS = 10
@@ -187,6 +189,7 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   end
 
   def outbound_payload(attachments)
+    rating = Wasalx::RatingWindow.for_delivery(article, ticket)
     handoff = persisted_handoff_identity || fail_permanently!('WasalX handoff identity snapshot is missing')
     generic = if handoff['state'] == HANDOFF_STATE_PRESENT
                 {
@@ -200,6 +203,7 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
 
     {
       native_reply_intent_id: preferences['wasalx_native_reply_intent_id'],
+      rating: rating,
       tenant_id: environment_uuid('WASALX_TENANT_ID'),
       connection_id: ticket.wasalx_connection_id,
       group_id: ticket.wasalx_group_id,

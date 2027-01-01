@@ -412,6 +412,19 @@ class Hash
   end
 end
 
+class WasalxRatingRequest
+  Row = Struct.new(:article_id, :ticket_id, :close_key, :delivery_window, :state, keyword_init: true) do
+    def update!(delivery_window:) = self.delivery_window = delivery_window
+  end
+  class << self
+    attr_accessor :row
+
+    def find_by(article_id:)
+      row if row&.article_id == article_id
+    end
+  end
+end
+
 # The rating rules have their own contract; this records what the ticket lifecycle asks of them.
 module Wasalx
   module PortalRating
@@ -555,6 +568,7 @@ class ZammadRuntimeContractTest < Minitest::Test
     Setting.import_mode = false
     Locale.default = 'en-us'
     Wasalx::PortalRating.reset!
+    WasalxRatingRequest.row = nil
     FakeLifecycleTicket.test_transaction = nil
     FakeLifecycleTicket.rows.clear
     CommunicateWasalxJob.reset_jobs!
@@ -2337,11 +2351,145 @@ class ZammadRuntimeContractTest
     Wasalx::Client.define_singleton_method(:post, original_post) if original_post
   end
 
+  RATING = { 'version' => 1, 'closed_at' => '2026-12-01T12:01:00.123456Z', 'expires_at' => '2026-12-02T12:00:00.789Z' }.freeze
+
+  def rating_fixture(article, ticket)
+    ticket.define_singleton_method(:state_id) { 4 }
+    ticket.define_singleton_method(:customer_id) { 88 }
+    ticket.define_singleton_method(:wasalx_bot_conversation) { 'true' }
+    ticket.wasalx_bot_state = 'HUMAN'
+    WasalxRatingRequest.row = WasalxRatingRequest::Row.new(
+      article_id: article.id, ticket_id: ticket.id, state: 'ASKED',
+      close_key: "ticket-state:#{ticket.id}:4:#{RATING.fetch('closed_at')}",
+      delivery_window: RATING.except('closed_at').merge('destination_sha256' => Wasalx::RatingWindow.destination(ticket))
+    )
+  end
+
+  def test_committed_rating_keeps_original_proof_on_intent_and_retry_across_deadline
+    article = nil
+    direct_reply_fixture do |question, ticket, calls|
+      article = question
+      rating_fixture(article, ticket)
+      article.bind_wasalx_rating!(RATING)
+      Time.stub(:now, Time.iso8601(RATING.fetch('expires_at')) - 1) do
+        assert article.send(:ticket_article_preflight_wasalx_outbound)
+      end
+      assert_equal RATING, calls.fetch(0)[1].fetch(:rating)
+    end
+    # A fresh worker knows just the article ID and the committed records.
+    reloaded = FakeArticle.new
+    reloaded.preferences = JSON.parse(JSON.generate(article.preferences))
+    Ticket::Article.records[article.id] = reloaded
+    job = CommunicateWasalxJob.new
+    Wasalx::Client.error = Wasalx::Client::TemporaryRequestFailed.new('unknown')
+    deadline = Time.iso8601(RATING.fetch('expires_at'))
+    Time.stub(:now, deadline - 1) do
+      assert_raises(Wasalx::Client::TemporaryRequestFailed) { job.perform(article.id) }
+    end
+    Wasalx::Client.error = nil
+    Wasalx::Client.response = { 'state' => 'FAILED_TERMINAL', 'id' => 'receipt' }
+    Time.stub(:now, deadline) { 2.times { job.perform(article.id) } }
+    assert_equal 2, Wasalx::Client.calls.size
+    first, retry_payload = Wasalx::Client.calls.map { |call| call.fetch(:payload) }
+    assert_equal first, retry_payload
+    assert_equal RATING, retry_payload.fetch(:rating)
+    assert_equal article.preferences.fetch('wasalx_native_reply_intent_id'), retry_payload.fetch(:native_reply_intent_id)
+    assert_equal 'receipt', reloaded.preferences.fetch('wasalx_delivery_id')
+    assert_equal 'FAILED_TERMINAL', reloaded.preferences.fetch('wasalx_delivery_state')
+  end
+
+  def test_reopen_before_first_communication_attempt_only_submits_for_settlement
+    article, ticket = register(FakeArticle.new)
+    row = rating_fixture(article, ticket)
+    row.state = 'EXPIRED'
+    article.preferences['wasalx_native_reply_intent_id'] = '91000000-0000-4000-8000-000000000001'
+    ticket.define_singleton_method(:state_id) { 2 }
+    transition = { ticket_id: ticket.id, transitioned_at: '2026-12-01T12:01:00.123457Z', expired_rating_article_id: article.id }
+    Wasalx::Client.response = { 'state' => 'APPLIED' }
+    2.times { WasalxTicketStateJob.new.perform(transition) }
+    assert_equal transition.fetch(:transitioned_at), row.delivery_window.fetch('reopened_at')
+    Wasalx::Client.response = { 'state' => 'FAILED_TERMINAL', 'id' => 'receipt' }
+    Time.stub(:now, Time.iso8601(transition.fetch(:transitioned_at))) do
+      CommunicateWasalxJob.enqueued_jobs.each { |args| CommunicateWasalxJob.new.perform(*args) }
+    end
+    assert_equal 1, Wasalx::Client.calls.count { |call| call.fetch(:path).end_with?('/outbound') }
+    assert_equal RATING, Wasalx::Client.calls.last.fetch(:payload).fetch(:rating)
+    assert_equal 'receipt', article.preferences.fetch('wasalx_delivery_id')
+  end
+
+  def test_reopened_intent_waits_for_newer_projected_transition_before_terminal_receipt
+    article, ticket = register(FakeArticle.new)
+    row = rating_fixture(article, ticket)
+    article.preferences['wasalx_native_reply_intent_id'] = '91000000-0000-4000-8000-000000000001'
+    row.state = 'EXPIRED'
+    ticket.define_singleton_method(:state_id) { 2 }
+    reopened = FakeLifecycleTicket.new(state_id: 2).extend(TICKET_CONCERN)
+    reopened.updated_at = Time.iso8601(RATING.fetch('closed_at')) + 5
+    Wasalx::PortalRating.stub(:state_changed, article.id) { reopened.send(:ticket_enqueue_wasalx_ticket_state_job) }
+    payload = WasalxTicketStateJob.enqueued_jobs.fetch(0).fetch(0)
+    assert_equal article.id, payload.fetch('expired_rating_article_id')
+    refute payload.key?('rating_request_id')
+    Time.stub(:now, reopened.updated_at + 1) do
+      job = CommunicateWasalxJob.new
+      assert_raises(Wasalx::Client::TemporaryRequestFailed) { job.perform(article.id) }
+      assert_empty Wasalx::Client.calls
+      Wasalx::Client.response = { 'state' => 'NO_CORRELATION' }
+      WasalxTicketStateJob.new.perform(payload)
+      refute Wasalx::Client.calls.last.fetch(:payload).key?(:expired_rating_article_id)
+      assert_equal [[article.id]], CommunicateWasalxJob.enqueued_jobs
+      assert_equal reopened.updated_at.iso8601(6), row.delivery_window.fetch('reopened_at')
+      Wasalx::Client.response = { 'state' => 'FAILED_TERMINAL', 'id' => 'receipt' }
+      2.times { job.perform(article.id) }
+      assert_equal 2, Wasalx::Client.calls.size
+      assert_equal RATING, Wasalx::Client.calls.last.fetch(:payload).fetch(:rating)
+      assert_equal 'receipt', article.preferences.fetch('wasalx_delivery_id')
+    end
+  end
+
+  def test_terminal_survey_without_intent_does_not_hold_a_later_close
+    article, ticket = register(FakeArticle.new)
+    rating_fixture(article, ticket)
+    Time.stub(:now, Time.iso8601(RATING.fetch('expires_at'))) do
+      assert_raises(Wasalx::Client::PermanentRequestFailed) { CommunicateWasalxJob.new.perform(article.id) }
+    end
+    assert_empty Wasalx::Client.calls
+    WasalxTicketStateJob.new.perform('ticket_id' => ticket.id, 'pending_article_ids' => [article.id])
+    assert_equal ['/internal/v1/zammad/ticket-state'], Wasalx::Client.calls.map { |call| call.fetch(:path) }
+  end
+
+  def test_non_keep_open_question_carries_rating_and_ordinary_reply_does_not
+    article, ticket = register(FakeArticle.new)
+    rating_fixture(article, ticket)
+    Time.stub(:now, Time.iso8601(RATING.fetch('closed_at'))) { CommunicateWasalxJob.new.perform(article.id) }
+    payload = Wasalx::Client.calls.last.fetch(:payload)
+    assert_equal RATING, payload.fetch(:rating)
+    refute payload.key?(:native_reply_intent_id)
+    ordinary, = register(FakeArticle.new(id: 10), ticket)
+    ordinary.preferences['wasalx_rating'] = RATING
+    CommunicateWasalxJob.new.perform(ordinary.id)
+    refute Wasalx::Client.calls.last.fetch(:payload).key?(:rating)
+  end
+
+  def test_stale_missing_or_corrupt_rating_proof_can_never_become_an_ordinary_delivery
+    [->(row, _) { row.delivery_window = nil }, ->(row, _) { row.delivery_window['expires_at'] = 'bad' },
+     ->(row, _) { row.state = 'EXPIRED' }, ->(_, ticket) { ticket.wasalx_group_id = 'changed' },
+     ->(row, _) { row.ticket_id = 43 }].each do |change|
+      article, ticket = register(FakeArticle.new)
+      change.call(rating_fixture(article, ticket), ticket)
+      Time.stub(:now, Time.iso8601(RATING.fetch('closed_at'))) do
+        assert_raises(Wasalx::Client::PermanentRequestFailed) { CommunicateWasalxJob.new.perform(article.id) }
+      end
+      assert_equal 'FAILED_TERMINAL', article.preferences.fetch('wasalx_delivery_state')
+      assert_empty Wasalx::Client.calls
+    end
+  end
+
   def test_direct_native_reply_reserves_inside_ticket_lock_and_stamps_only_trusted_marker
     direct_reply_fixture do |article, _ticket, calls|
       assert article.send(:ticket_article_preflight_wasalx_outbound)
       assert_equal 1, calls.length
       assert_equal '/internal/v1/zammad/outbound/native-intent', calls.first[0]
+      refute calls.first[1].key?(:rating)
       assert_equal [1], calls.first[2].fetch(:actor).fetch(:group_ids)
       assert_equal false, calls.first[2].fetch(:actor).fetch(:group_admin)
       assert_equal calls.first[1].fetch(:operation_id), article.preferences.fetch('wasalx_native_reply_intent_id')

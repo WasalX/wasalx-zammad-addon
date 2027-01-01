@@ -1602,6 +1602,8 @@ test('portal package includes complete administration, group and upload runtime 
     'db/addon/wasalx/202612240301_add_wasalx_availabilities.rb',
     'lib/wasalx/portal_reports.rb',
     'lib/wasalx/portal_rating.rb',
+    'lib/wasalx/rating_window.rb',
+    'db/addon/wasalx/202701010001_add_wasalx_rating_delivery_window.rb',
     'app/models/wasalx_rating_setting.rb',
     'app/models/wasalx_rating_request.rb',
     'db/addon/wasalx/202612240401_add_wasalx_customer_ratings.rb',

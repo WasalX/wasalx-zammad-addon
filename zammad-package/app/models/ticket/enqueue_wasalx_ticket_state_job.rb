@@ -38,7 +38,11 @@ module Ticket::EnqueueWasalxTicketStateJob
       'transitioned_at' => transition_time,
       'idempotency_key' => idempotency_key
     }
-    rating_request_id = wasalx_rating_transition(state_type, idempotency_key, customer_command_id)
+    rating_id = wasalx_rating_transition(state_type, idempotency_key, customer_command_id)
+    if rating_id
+      key = state_type.name.to_s == 'closed' ? 'rating_request_id' : 'expired_rating_article_id'
+      payload[key] = rating_id
+    end
     # A reply may save another instance of this Ticket in the same transaction.
     # Public transaction callbacks preserve this actual transition independently
     # of Active Record's final model-instance selection and discard it on rollback.
@@ -48,12 +52,11 @@ module Ticket::EnqueueWasalxTicketStateJob
     transaction.after_commit do
       next unless self.class.exists?(id: payload['ticket_id'], state_id: payload['state_id'])
 
-      minutes = Wasalx::PortalRating.delay_minutes(rating_request_id)
+      minutes = Wasalx::PortalRating.delay_minutes(payload['rating_request_id'])
       job = minutes.positive? ? WasalxTicketStateJob.set(wait: minutes.minutes) : WasalxTicketStateJob
       job.perform_later(payload.merge(
         'pending_article_ids' => wasalx_pending_close_articles(state, state_type)
-      ).merge(customer_command_id ? { 'customer_close_receipt' => wasalx_customer_close_receipt(customer_command_id, payload) } : {})
-       .merge(rating_request_id ? { 'rating_request_id' => rating_request_id } : {}))
+      ).merge(customer_command_id ? { 'customer_close_receipt' => wasalx_customer_close_receipt(customer_command_id, payload) } : {}))
     end
     true
   end

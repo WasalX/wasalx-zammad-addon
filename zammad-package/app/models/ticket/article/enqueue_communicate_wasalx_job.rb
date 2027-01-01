@@ -23,6 +23,12 @@ module Ticket::Article::EnqueueCommunicateWasalxJob
     sender&.name == 'Agent' && type&.name == 'wasalx group message'
   end
 
+  # Only the server-side create block can supply this, never mass-assigned
+  # article preferences. The request row becomes authoritative at commit.
+  def bind_wasalx_rating!(rating)
+    @wasalx_rating = rating
+  end
+
   private
 
   def ticket_article_preflight_wasalx_outbound
@@ -54,6 +60,7 @@ module Ticket::Article::EnqueueCommunicateWasalxJob
         "/internal/v1/zammad/outbound/preflight?#{query}", scope: 'zammad:outbound',
         actor: { user_id: created_by_id, group_ids: user.group_ids_access('read'), group_admin: user.permissions?('admin') }
       )
+      Wasalx::RatingWindow.require_open!(@wasalx_rating) if @wasalx_rating
       if available['keep_open'] == true
         raise ArgumentError, 'Agent access unavailable' unless user.active && user.permissions?('ticket.agent') &&
           user.group_ids_access('full').map(&:to_s).include?(ticket.group_id.to_s)
@@ -61,7 +68,8 @@ module Ticket::Article::EnqueueCommunicateWasalxJob
         request_sha256 = Digest::SHA256.hexdigest(JSON.generate([ENV.fetch('WASALX_TENANT_ID'), ENV.fetch('WASALX_ZAMMAD_INSTANCE_ID'), ticket.id, user.id, operation_id]))
         admitted = Wasalx::Client.post('/internal/v1/zammad/outbound/native-intent',
           { operation_id: operation_id, connection_id: ticket.wasalx_connection_id, chat_id: ticket.wasalx_group_id,
-            ticket_id: ticket.id, native_group_id: ticket.group_id, request_sha256: request_sha256 }, scope: 'zammad:outbound',
+            ticket_id: ticket.id, native_group_id: ticket.group_id, request_sha256: request_sha256,
+            rating: @wasalx_rating }.compact, scope: 'zammad:outbound',
           actor: { user_id: created_by_id, group_ids: user.group_ids_access('full'), group_admin: false })
         raise ArgumentError, 'Reply admission mismatch' unless admitted['id'] == operation_id && admitted['human_ownership_epoch'].is_a?(Integer)
         self.preferences ||= {}

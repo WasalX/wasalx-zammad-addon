@@ -38,6 +38,14 @@ The Ruby contract tests need more than `pnpm install`:
 
 Rows include `channel` when known. Explicit `wasalx_channel` keys are trimmed and uppercased. Legacy WhatsApp cases and authorized group chats use `WHATSAPP`, and native email cases use `EMAIL`. A generic handoff keeps `kind: "other"` even when its first article is email. Unknown or malformed channel metadata is omitted. Upgrade the add-on before sending the new filter because older packages reject unknown keys.
 
+## Private WhatsApp ratings
+
+Upgrade the platform API and delivery workers to the [rating v1 contract](https://github.com/WasalX/wasalx-platform/blob/main/docs/portal-operations.md#customer-rating-delivery) first. Pause new rating questions and verify that previously committed survey articles and native intents have settled before replacing the add-on. Restart all help desk workers together after applying the additive migration. Follow the same pause and drain order before a rollback. Older workers cannot enforce the window.
+
+Pending closes use the original UTC transition in the close key. A missing or invalid preview deadline skips the question. The rating row stores the destination digest and original millisecond deadline with the article ID, never a new deadline based on job time. Existing committed questions without proof fail closed. A ticket erasure removes the row, and exports omit these delivery fields.
+
+The platform validates the customer window again at admission and dispatch. A delayed native intent still needs its original proof for a terminal receipt. If a reopen wins the race, the add-on waits for the platform to record that transition before resubmitting the intent for settlement. Ordinary replies omit rating metadata.
+
 ## Releases and DEV promotion
 
 Raise `version` in [package-source.json](zammad-package/package-source.json) whenever packaged files change, so one version never has two digests.

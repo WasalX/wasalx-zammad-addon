@@ -17,12 +17,20 @@ class WasalxTicketStateJob < ApplicationJob
     # This native-only barrier is excluded from the stable API fingerprint.
     # Waiting never sends a message or changes the original close timestamp.
     # The rating question goes out first, while this conversation still accepts a normal reply.
+    expired = normalized.delete(:expired_rating_article_id)
     rating = normalized.delete(:rating_request_id)
     pending = Array(normalized.delete(:pending_article_ids)) + [rating && Wasalx::PortalRating.ask(rating)].compact
     pending.each do |article_id|
       article = Ticket::Article.find_by(id: article_id)
       preferences = article&.preferences || {}
       delivery_id = preferences['wasalx_delivery_id'] || preferences[:wasalx_delivery_id]
+      # An expired survey without a native intent has no admission to wait for.
+      # Keep the existing barrier for every ordinary reply, including failures.
+      if preferences['wasalx_delivery_state'] == 'FAILED_TERMINAL' && delivery_id.to_s.empty? &&
+         preferences['wasalx_native_reply_intent_id'].to_s.empty? &&
+         WasalxRatingRequest.find_by(article_id: article_id)&.ticket_id.to_s == normalized[:ticket_id].to_s
+        next
+      end
       unless article && article.ticket_id.to_s == normalized[:ticket_id].to_s &&
              article.wasalx_agent_outbound? && !delivery_id.to_s.strip.empty?
         raise Wasalx::Client::TemporaryRequestFailed, 'WasalX reply admission is pending'
@@ -35,6 +43,9 @@ class WasalxTicketStateJob < ApplicationJob
     )
     if response['state'] == 'BLOCKED_EFFECTS'
       raise Wasalx::Client::TemporaryRequestFailed, 'WasalX ticket closure is waiting for delivery settlement'
+    end
+    if expired && %w[APPLIED IGNORED_STALE NO_CORRELATION].include?(response['state'])
+      Wasalx::RatingWindow.reopen_projected(expired, normalized)
     end
     response
   end
