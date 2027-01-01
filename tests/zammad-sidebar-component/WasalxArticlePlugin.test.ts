@@ -19,7 +19,140 @@ const ticket = (attributes: Record<string, unknown>) =>
     })),
   }) as never
 
-const base = { wasalx_connection_id: 'connection-1', wasalx_group_id: 'chat-1' }
+const wasalx_connection_id = '21000000-0000-4000-8000-000000000001'
+const base = { wasalx_connection_id, wasalx_group_id: 'chat-1' }
+const handoff = {
+  wasalx_connection_id,
+  wasalx_channel: 'WEB_CHAT',
+  wasalx_conversation_id: 'chat-1',
+}
+const customerMessage = {
+  type: { name: 'wasalx group message' },
+  sender: { name: 'Customer' },
+  internal: false,
+  internalId: 8,
+  messageId: 'native-message',
+}
+
+describe('WasalX neutral text replies', () => {
+  test.each([
+    handoff,
+    { ...handoff, wasalx_group_id: '  ', wasalx_message_id: 'رسالة' },
+    { ...handoff, wasalx_group_id: 'chat-1', wasalx_channel: 'SMS' },
+  ])(
+    'uses the native agent-only text composer for handoff %#',
+    (attributes) => {
+      const current = ticket(attributes)
+      const type = plugin.addTypes(current)
+      expect(type).toHaveLength(1)
+      expect(type[0]).toMatchObject({
+        apps: ['mobile', 'desktop'],
+        value: 'wasalx group message',
+        label: 'Message',
+        buttonLabel: 'Add message',
+        icon: 'message',
+        internal: false,
+        contentType: 'text/plain',
+        editorMeta: {
+          footer: { maxlength: 4096, allowExceedMaxLength: false },
+        },
+      })
+      expect(type[0].view).toEqual({ agent: ['change'] })
+      expect(type[0].fields).toEqual({
+        body: { required: true, validation: 'length:1,4096' },
+      })
+      const actions = plugin.addActions(current, customerMessage)
+      expect(actions).toHaveLength(1)
+      expect(actions[0].label).toBe('Reply')
+      expect(actions[0].view).toEqual({ agent: ['change'] })
+      const openReplyForm = vi.fn()
+      actions[0].perform(current, customerMessage, { openReplyForm })
+      expect(openReplyForm).toHaveBeenCalledExactlyOnceWith({
+        articleType: 'wasalx group message',
+        internal: false,
+      })
+    },
+  )
+
+  test.each([
+    { wasalx_connection_id: undefined },
+    { wasalx_connection_id: 'bad' },
+    { wasalx_channel: 'EMAIL', wasalx_group_id: 'chat-1' },
+    { wasalx_channel: 'WHATSAPP' },
+    { wasalx_channel: 'web_chat' },
+    { wasalx_channel: 'X'.repeat(65) },
+    { wasalx_channel: undefined, wasalx_group_id: 'chat-1' },
+    { wasalx_conversation_id: undefined, wasalx_group_id: 'chat-1' },
+    { wasalx_conversation_id: ' ' },
+    { wasalx_conversation_id: ' padded' },
+    { wasalx_conversation_id: 'chat\u202e' },
+    { wasalx_conversation_id: 42 },
+    { wasalx_message_id: 'x'.repeat(513) },
+    { wasalx_group_id: 'other' },
+    { wasalx_bot_state: 'BOT', wasalx_bot_keep_open: 'true' },
+    { wasalx_bot_conversation: true },
+    { wasalx_bot_state: 'HUMAN' },
+  ])('refuses partial, malformed or mixed handoff %#', (override) => {
+    const current = ticket({ ...handoff, ...override })
+    expect(plugin.addTypes(current)).toEqual([])
+    expect(plugin.addActions(current, customerMessage)).toEqual([])
+  })
+
+  test.each([
+    { type: { name: 'email' } },
+    { type: { name: 'note' } },
+    { internal: true },
+    { sender: { name: 'System' } },
+  ])('never derives a reply from another article kind %#', (override) => {
+    expect(
+      plugin.addActions(ticket(handoff), { ...customerMessage, ...override }),
+    ).toEqual([])
+  })
+
+  test('does not open a stale reply action after the ticket or article changes', () => {
+    const current = ticket(handoff)
+    const action = plugin.addActions(current, customerMessage)[0]
+    const openReplyForm = vi.fn()
+    action.perform(ticket(base), customerMessage, { openReplyForm })
+    action.perform(
+      current,
+      { ...customerMessage, internal: true },
+      { openReplyForm },
+    )
+    expect(openReplyForm).not.toHaveBeenCalled()
+  })
+
+  test('rejects conflicting copies of a handoff field', () => {
+    const current = {
+      objectAttributeValues: [
+        { attribute: { name: 'wasalx_channel' }, value: 'EMAIL' },
+        ...Object.entries(handoff).map(([name, value]) => ({
+          attribute: { name },
+          value,
+        })),
+      ],
+    }
+    expect(plugin.addTypes(current)).toEqual([])
+    expect(plugin.addActions(current, customerMessage)).toEqual([])
+  })
+
+  test('preserves WhatsApp when both destinations match and the bot permits a reply', () => {
+    const current = ticket({
+      ...handoff,
+      ...base,
+      wasalx_channel: 'WHATSAPP',
+      wasalx_bot_state: 'BOT',
+      wasalx_bot_keep_open: 'true',
+    })
+    expect(plugin.addTypes(current)[0].label).toBe('WhatsApp')
+    expect(plugin.addActions(current, customerMessage)[0].label).toBe(
+      'Reply on WhatsApp',
+    )
+    const partial = ticket({ ...base, wasalx_message_id: 'message-only' })
+    expect(plugin.addTypes(partial)).toEqual([])
+    expect(plugin.addActions(partial, customerMessage)).toEqual([])
+  })
+})
 
 describe('WasalX ticket composer ownership', () => {
   test('keeps the group composer unchanged', () => {

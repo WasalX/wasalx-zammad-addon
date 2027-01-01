@@ -211,11 +211,26 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-function mountSidebar(selected = true, form?: SidebarForm): VueWrapper {
+const whatsappTicket = (internalId: number) => ({
+  internalId,
+  objectAttributeValues: [
+    {
+      attribute: { name: 'wasalx_connection_id' },
+      value: '21000000-0000-4000-8000-000000000001',
+    },
+    { attribute: { name: 'wasalx_group_id' }, value: 'chat-1' },
+  ],
+})
+
+function mountSidebar(
+  selected = true,
+  form?: SidebarForm,
+  ticket = whatsappTicket(42),
+): VueWrapper {
   const wrapper = mount(TicketSidebarWasalx, {
     attachTo: document.body,
     props: {
-      context: { ticket: { value: { internalId: 42 } }, form },
+      context: { ticket: { value: ticket }, form },
       selected,
       sidebar: 'wasalx',
       sidebarPlugin: { icon: 'whatsapp', title: 'WasalX' },
@@ -330,13 +345,7 @@ describe('restored native composer preview', () => {
   ) => {
     const pluginModule = `${process.cwd()}/../../zammad-package/app/frontend/shared/entities/ticket-article/action/plugins/wasalx.ts`
     const { default: plugin } = await import(pluginModule)
-    const ticket = {
-      internalId: ticketId,
-      objectAttributeValues: [
-        { attribute: { name: 'wasalx_connection_id' }, value: 'connection-1' },
-        { attribute: { name: 'wasalx_group_id' }, value: 'chat-1' },
-      ],
-    }
+    const ticket = whatsappTicket(ticketId)
     plugin
       .addTypes(ticket)[0]
       .onSelected(ticket, { body: value.body.context }, form)
@@ -364,6 +373,21 @@ describe('restored native composer preview', () => {
     resetClock()
     document.head.querySelector('meta[name="csrf-token"]')?.remove()
     vi.unstubAllGlobals()
+  })
+
+  test('never sends a restored neutral draft to WhatsApp preview', async () => {
+    const draft = composer({ body: 'رسالة', inReplyTo: undefined })
+    composers.push(draft)
+    const current = whatsappTicket(42)
+    current.objectAttributeValues.push(
+      { attribute: { name: 'wasalx_channel' }, value: 'WEB_CHAT' },
+      { attribute: { name: 'wasalx_conversation_id' }, value: 'chat-1' },
+    )
+    mountSidebar(false, draft.form, current)
+    await tick()
+    expect(previews()).toHaveLength(0)
+    expect(draft.body.props.help).toBe('Native help')
+    expect(draft.body.value).toBe('رسالة')
   })
 
   test('previews an already-restored public draft without manual hooks or selecting the sidebar', async () => {
@@ -458,16 +482,7 @@ describe('restored native composer preview', () => {
       const { default: plugin } = await import(pluginModule)
       const value = composer()
       composers.push(value)
-      const ticket = {
-        internalId: 42,
-        objectAttributeValues: [
-          {
-            attribute: { name: 'wasalx_connection_id' },
-            value: 'connection-1',
-          },
-          { attribute: { name: 'wasalx_group_id' }, value: 'chat-1' },
-        ],
-      }
+      const ticket = whatsappTicket(42)
       const type = plugin.addTypes(ticket)[0]
       type.onOpened(ticket, { body: value.body.context }, value.form)
       mountSidebar(false, value.form)
@@ -563,7 +578,7 @@ describe('restored native composer preview', () => {
     const next = composer({ body: 'Different unsent draft', inReplyTo: null })
     composers.push(next)
     await wrapper.setProps({
-      context: { ticket: { value: { internalId: 43 } }, form: next.form },
+      context: { ticket: { value: whatsappTicket(43) }, form: next.form },
     })
     await tick()
     expect(oldSignal?.aborted).toBe(true)
@@ -606,7 +621,7 @@ describe('restored native composer preview', () => {
         next = composer({ body: 'Current ticket draft', inReplyTo: null })
         composers.push(next)
         await value.wrapper.setProps({
-          context: { ticket: { value: { internalId: 43 } }, form: next.form },
+          context: { ticket: { value: whatsappTicket(43) }, form: next.form },
         })
         await tick()
       }

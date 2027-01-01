@@ -5,6 +5,7 @@ import { computed, ref, watch } from 'vue'
 import { createMessage } from '@formkit/core'
 import { i18n } from '#shared/i18n/index.ts'
 import type { FieldEditorContext } from '#shared/components/Form/fields/FieldEditor/types.ts'
+import { wasalxComposerKind } from '#shared/entities/ticket-article/action/plugins/wasalx.ts'
 import { attachWasalxReplyPreview } from '#shared/entities/ticket-article/action/wasalxReplyPreview.ts'
 import { useWasalxTicketOperations } from '#shared/components/WasalxTicketOperations/useWasalxTicketOperations.ts'
 import WasalxTicketOperations from '#shared/components/WasalxTicketOperations/WasalxTicketOperations.vue'
@@ -27,15 +28,19 @@ const operations = useWasalxTicketOperations(ticketId, {
 // This sidebar setup is mounted even while its teleported content is hidden.
 const form = computed(() => props.context.form)
 const initiallySettled = computed(() => form.value?.formInitialSettled)
-const previewContext = computed(() => {
+const publicWhatsAppReply = computed(() => {
   const article = form.value?.values.article as
     { articleType?: string; internal?: boolean } | undefined
-  if (
-    !initiallySettled.value ||
-    article?.articleType !== 'wasalx group message' ||
-    article.internal !== false
+  const ticket = props.context.ticket?.value
+  return (
+    !!ticket &&
+    wasalxComposerKind(ticket) === 'whatsapp' &&
+    article?.articleType === 'wasalx group message' &&
+    article.internal === false
   )
-    return
+})
+const previewContext = computed(() => {
+  if (!initiallySettled.value || !publicWhatsAppReply.value) return
   const context = form.value?.getNodeByName('body')?.context as
     FieldEditorContext | undefined
   return typeof context?.getEditorValue === 'function' ? context : undefined
@@ -65,14 +70,6 @@ watch(
 
 // Free-text WhatsApp replies cannot be delivered once the customer-service
 // window has closed. Only a known closed window blocks; unknown never does.
-const publicWhatsAppReply = computed(() => {
-  const article = form.value?.values.article as
-    { articleType?: string; internal?: boolean } | undefined
-  return (
-    article?.articleType === 'wasalx group message' &&
-    article.internal === false
-  )
-})
 // This package-owned item, with its button built directly in the DOM, is moved
 // into FormKit's current message list, which a native re-render may replace.
 // A Vue Teleport into the item rendered nothing in the native desktop build.

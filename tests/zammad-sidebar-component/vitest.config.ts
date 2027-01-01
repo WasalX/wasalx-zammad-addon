@@ -135,6 +135,12 @@ export default defineConfig({
         replacement: local('./stubs/useForceDesktop.ts'),
       },
       {
+        find: '#shared/entities/ticket-article/action/plugins/wasalx.ts',
+        replacement: local(
+          '../../zammad-package/app/frontend/shared/entities/ticket-article/action/plugins/wasalx.ts',
+        ),
+      },
+      {
         find: '#shared/entities/ticket-article/action/wasalxReplyPreview.ts',
         replacement: local(
           '../../zammad-package/app/frontend/shared/entities/ticket-article/action/wasalxReplyPreview.ts',
