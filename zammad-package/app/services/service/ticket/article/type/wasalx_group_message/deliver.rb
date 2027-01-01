@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 # Copyright (c) 2026 WasalX
+require_relative '../../../../../../../lib/wasalx/rating_window'
+
 class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Base
   ARTICLE_TYPE = 'wasalx group message'.freeze
   MAX_ATTACHMENTS = 10
@@ -30,11 +32,10 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
     ticket_binding(ticket).merge('state' => state).merge(generic)
   end
 
-  def self.ticket_binding(ticket)
-    connection = ticket.wasalx_connection_id
+  def self.ticket_binding(ticket, connection: ticket.wasalx_connection_id, group: ticket.wasalx_group_id)
     raise ArgumentError, 'Invalid WasalX connection' unless connection.is_a?(String) && UUID_PATTERN.match?(connection)
 
-    { 'ticket_id' => ticket.id, 'connection_id' => connection.dup, 'group_id' => normalized_handoff_text(ticket.wasalx_group_id) }
+    { 'ticket_id' => ticket.id, 'connection_id' => connection.dup, 'group_id' => normalized_handoff_text(group) }
   end
 
   # Preflight and delivery must address the same route. A message ID is context
@@ -91,14 +92,15 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
 
         begin
           validate_article!
+          survey = Wasalx::RatingWindow.for_delivery(article, ticket)
           attachments = attachment_descriptors
           # Refresh and verify the route under the same transaction that writes
           # SENDING. The article lock alone does not cover ticket relinking.
-          ticket.with_lock { begin_delivery! }
+          ticket.with_lock { begin_delivery!(survey) }
 
           response = Wasalx::Client.post(
             '/internal/v1/zammad/outbound',
-            outbound_payload(attachments),
+            outbound_payload(attachments).merge(survey),
             scope: 'zammad:outbound',
             actor: agent_actor
           )
@@ -141,8 +143,8 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
     raise Wasalx::Client::PermanentRequestFailed, message
   end
 
-  def begin_delivery!
-    ensure_handoff_identity_snapshot!
+  def begin_delivery!(survey)
+    ensure_handoff_identity_snapshot!(survey)
     preferences['delivery_retry'] = delivery_attempts + 1
     preferences['delivery_status'] = 'pending'
     preferences['delivery_status_date'] = Time.zone.now
@@ -219,26 +221,41 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
     }.compact
   end
 
-  def ensure_handoff_identity_snapshot!
-    snapshot = persisted_handoff_identity
+  def ensure_handoff_identity_snapshot!(survey)
+    # Invalidated surveys settle only against the original reservation.
+    binding = if survey[:rating_invalidated]
+                self.class.ticket_binding(ticket, connection: survey.fetch(:connection_id), group: survey.fetch(:group_id))
+              else
+                self.class.ticket_binding(ticket)
+              end
+    snapshot = persisted_handoff_identity(binding, survey.key?(:rating))
+    self.class.outbound_destination(snapshot)
     preferences.delete(HANDOFF_IDENTITY_KEY.to_sym)
     preferences[HANDOFF_IDENTITY_KEY] = snapshot
   end
 
-  def persisted_handoff_identity
-    raw = preferences.fetch(HANDOFF_IDENTITY_KEY) { preferences.fetch(HANDOFF_IDENTITY_KEY.to_sym) }
+  def persisted_handoff_identity(binding, verified_survey)
+    raw = preferences.fetch(HANDOFF_IDENTITY_KEY) do
+      preferences.fetch(HANDOFF_IDENTITY_KEY.to_sym) do
+        fail_permanently!('WasalX handoff identity is missing') unless verified_survey
+        { 'state' => HANDOFF_STATE_LEGACY_ABSENT }
+      end
+    end
     fail_permanently!('WasalX handoff identity snapshot is invalid') unless raw.is_a?(Hash)
 
     handoff = raw.transform_keys(&:to_s)
-    binding = self.class.ticket_binding(ticket)
-    # A merge can reassign the article before the job loads it. The current
-    # ticket alone cannot prove where the agent intended to send the reply.
-    fail_permanently!('WasalX destination changed') unless handoff.slice(*binding.keys) == binding
+    # A merge can reassign the article before this job loads it. Only a
+    # RatingWindow proof independently binds an older, unbound WhatsApp survey.
+    saved = handoff.slice(*binding.keys)
+    unless saved == binding || (verified_survey && saved.empty?)
+      fail_permanently!('WasalX destination changed')
+    end
 
     generic = handoff.slice(*HANDOFF_FIELDS).transform_values do |value|
       self.class.normalized_handoff_text(value)
     end
     snapshot = binding.merge('state' => handoff['state']).merge(generic)
+    fail_permanently!('Invalid survey destination') if verified_survey && !self.class.whatsapp_chat?(snapshot)
     # A legacy WhatsApp group/chat remains authoritative across later message
     # links. Neutral replies must still belong to the admitted conversation.
     unless self.class.whatsapp_chat?(snapshot)

@@ -60,11 +60,21 @@ module Wasalx
                               JSON.generate(ServiceIdentity.canonical(value)))
     end
 
+    def self.address_rows(channel, limit: nil)
+      rows = EmailAddress.where(channel_id: channel.id).order(:id)
+      rows = rows.limit(limit) if limit
+      rows.pluck(:id, :email, :name, :active)
+    end
+
     def self.version(channel)
-      address = EmailAddress.where(channel_id: channel.id).order(:id).pluck(:id, :email, :name, :active)
+      addresses = address_rows(channel)
+      version_for(channel, Group.where(id: channel.group_id).pick(:email_address_id), addresses)
+    end
+
+    def self.version_for(channel, sender_id, addresses)
       # Operational fetch logs and verification state do not change configuration version.
-      digest([channel.id, channel.group_id, Group.where(id: channel.group_id).pick(:email_address_id),
-              channel.options.deep_stringify_keys, address, channel.preferences['wasalx_mail_revision']])
+      digest([channel.id, channel.group_id, sender_id,
+              channel.options.deep_stringify_keys, addresses, channel.preferences['wasalx_mail_revision']])
     end
 
     def self.effect_lock_key(id)
@@ -105,10 +115,14 @@ module Wasalx
                                  (outbound[:ssl] == true || outbound[:wasalx_require_starttls] == true) &&
                                  outbound[:openssl_verify_mode].to_s == 'peer'
 
+      assert_allowed_hosts!(inbound[:host], outbound[:host])
+    end
+
+    def self.assert_allowed_hosts!(*hosts)
       allowed = ENV.fetch('WASALX_MAIL_ALLOWED_HOSTS', '').split(',').map { |host|
         host.strip.downcase
       }.reject(&:empty?)
-      raise ArgumentError unless [inbound[:host], outbound[:host]].all? { |host| allowed.include?(host.to_s.downcase) }
+      raise ArgumentError unless hosts.all? { |host| allowed.include?(host.to_s.downcase) }
     end
 
     private

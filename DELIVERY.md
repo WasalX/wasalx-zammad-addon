@@ -32,11 +32,29 @@ The Ruby contract tests need more than `pnpm install`:
 - The platform contracts that the `Fetch pinned platform test contracts` step in [CI](.github/workflows/ci.yml) downloads. Run that step's commands from the repository root. Git ignores the fetched files.
 - Optional: the upstream Zammad files from the next CI step, with `WASALX_TEST_NATIVE_ROOT` set to their folder. Without them, the membership contract skips its native transport case. CI always runs it.
 
+For the [mailbox OAuth contract](tests/zammad-mailbox-oauth-contract.rb), run the CI step that fetches the pinned Zammad and Mail transport sources, set `WASALX_TEST_NATIVE_ROOT` to the resulting directory, then run `ruby tests/zammad-mailbox-oauth-contract.rb`. The contract uses synthetic records and replaces the network clients.
+
+## Mailbox OAuth driver boundary
+
+The [IMAP](zammad-package/app/models/wasalx/mailbox_oauth_imap.rb) and [SMTP](zammad-package/app/models/wasalx/mailbox_oauth_smtp.rb) drivers are server-only subclasses. They have no registered channel adapter, broker endpoint, enrollment or activation path. Password mailboxes and their verification jobs continue using the existing drivers. Do not provision these adapter names on a live channel.
+
+A trusted caller must supply an authorized channel and an in-process callable. [MailboxOauth](zammad-package/app/models/wasalx/mailbox_oauth.rb) defines the Ruby contract. It binds the tenant, instance, mailbox, team, configuration version, address, provider and protocol, and rechecks the active verified team sender before and after obtaining a grant. Its version includes the selected sender, so any future activation must account for changes to that selection. The callable must independently verify the current grant, directory, account, client and protocol permissions. It returns only the exact binding, a transient access token and its UTC Unix millisecond expiry.
+
+The callable defines no HTTP API. Connecting a broker requires authenticated, request-bound service authorization and verified HTTPS. The general control client also permits HTTP, which is unsuitable for token delivery. Keep native `options.auth`, passwords and refresh tokens out of this configuration. Both destinations must pass `WASALX_MAIL_ALLOWED_HOSTS` and the fixed [Google Workspace](https://support.google.com/a/answer/9003945) or [Microsoft 365](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/pop3-and-imap4/pop3-and-imap4) transport profile. The drivers use verified TLS on IMAP 993 and mandatory STARTTLS on SMTP 587.
+
 ## Portal inbox compatibility
 
 [`CONVERSATION_LIST`](zammad-package/lib/wasalx/portal_conversations.rb) accepts an optional `channel` key matching `^[A-Z][A-Z0-9_]{0,63}$`. Omit it for all channels. It intersects with `kind` and the other filters before pagination and open-view counts. Keep the same filters when following a cursor.
 
 Rows include `channel` when known. Explicit `wasalx_channel` keys are trimmed and uppercased. Legacy WhatsApp cases and authorized group chats use `WHATSAPP`, and native email cases use `EMAIL`. A generic handoff keeps `kind: "other"` even when its first article is email. Unknown or malformed channel metadata is omitted. Upgrade the add-on before sending the new filter because older packages reject unknown keys.
+
+## Private WhatsApp ratings
+
+Upgrade the platform API and delivery workers to the [rating v1 contract](https://github.com/WasalX/wasalx-platform/blob/main/docs/portal-operations.md#customer-rating-delivery), including terminal-only `rating_invalidated` support, first. An older API could ignore this flag and send an invalidated question. Pause new rating questions and verify that previously committed survey articles and native intents have settled before replacing the add-on. Restart all help desk workers together after applying the additive migration. Follow the same pause and drain order before a rollback. Older workers cannot enforce the window.
+
+Pending closes use the original UTC transition in the close key. A missing or invalid preview deadline skips the question. The rating row stores the destination digest and original millisecond deadline with the article ID, never a new deadline based on job time. Existing committed questions without proof fail closed. A ticket erasure removes the row, and exports omit these delivery fields.
+
+The platform checks the customer window at admission and dispatch. For a reserved question the rating row also retains the original connection, chat, actor and intent IDs. Reopening, changing closed states or changing recipients invalidates the question inside the native update. Communication sends the original reservation with top-level `rating_invalidated: true` for a terminal receipt, even if a later update supersedes the reopen. Retries keep the original article key and recover an existing receipt if admission already won. An accepted send cannot be recalled. Ordinary replies omit both rating fields.
 
 ## Releases and DEV promotion
 
@@ -48,7 +66,7 @@ Use [release categories](.github/release.yml) to organize changelog labels. The 
 
 The article callback checks the locked ticket destination before accepting a reply. Neutral routes carry both `channel` and `conversation_id`. A nonblank `group_id` must match the conversation. Legacy WhatsApp replies still require their group or direct chat ID. The preflight endpoint must return `available: true` and a boolean `keep_open`.
 
-Queued replies preserve the original message context. A changed ticket, connection, group or neutral conversation prevents delivery. Older queued replies without a saved ticket, connection and chat binding fail terminally without contacting WasalX. Check the recipient and delivery history before composing a new reply. Already accepted replies retain their delivery receipt.
+Queued replies preserve the original message context. A changed ticket, connection, group or neutral conversation prevents delivery. Older queued agent replies without a saved ticket, connection and chat binding fail terminally without contacting WasalX. A WhatsApp survey can use independent proof from its rating record. Invalidated surveys settle only against their original reservation. Check the recipient and delivery history before composing a new reply. Already accepted replies retain their delivery receipt.
 
 ## Deviations
 

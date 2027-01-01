@@ -112,6 +112,7 @@ class Record < OpenStruct
 
     def create!(**values)
       row = new(id: rows.length + 1, created_at: Time.now.utc, **values)
+      yield row if block_given?
       rows << row
       row
     end
@@ -153,6 +154,7 @@ class Ticket < Record
   StateType = Class.new { def self.lookup(id:) = OpenStruct.new(name: id == 4 ? 'closed' : 'open') }
 
   class Article < Record
+    def bind_wasalx_rating!(rating) = self.bound_rating = rating
     Type = Class.new { def self.lookup(name: nil, id: nil) = OpenStruct.new(id: 10, name: name || (id == 1 ? 'email' : 'other')) }
     Sender = Class.new { def self.lookup(name:) = OpenStruct.new(id: name == 'Customer' ? 2 : 1, name: name) }
   end
@@ -190,7 +192,7 @@ module Wasalx
 
   class ReplyPreview
     class << self
-      attr_accessor :failure, :calls
+      attr_accessor :failure, :calls, :result, :after_preview
     end
     def initialize(actor:) = @actor = actor
 
@@ -198,6 +200,8 @@ module Wasalx
       raise self.class.failure if self.class.failure
 
       (self.class.calls ||= []) << input.merge(actor: @actor.id)
+      self.class.after_preview&.call
+      self.class.result
     end
   end
 end
@@ -401,6 +405,21 @@ class PortalRatingContract < Minitest::Test
 
   RATING = Wasalx::PortalRating
 
+  CLOSED = '2026-12-01T12:01:00.123456Z'
+  EXPIRES = '2026-12-02T12:00:00.789Z'
+  PREVIEW = { 'version' => 1, 'closed_at' => CLOSED }.freeze
+
+  def setup
+    super
+    @now = Time.iso8601(CLOSED)
+    Wasalx::ReplyPreview.after_preview = nil
+    Wasalx::ReplyPreview.result = { 'rating' => { 'version' => 1, 'expires_at' => EXPIRES } }
+  end
+
+  def run
+    Time.stub(:now, -> { @now || Time.utc(2026, 12, 1) }) { super }
+  end
+
   def input(**changes)
     { 'operation_id' => OPERATION, 'expected_version' => '0', 'enabled' => true, 'question_en' => 'Rate us 1 to 5',
       'question_ar' => 'قيّمنا من 1 إلى 5', 'delay_minutes' => 0, 'team_ids' => [] }.merge(changes.transform_keys(&:to_s))
@@ -409,13 +428,13 @@ class PortalRatingContract < Minitest::Test
   def save(**changes) = call(RATING, 'RATING_SAVE', input(**changes))
 
   def ticket(**changes)
-    Ticket.create!(**{ state_id: 4, group_id: 1, owner_id: 7, updated_by_id: 7, first_response_at: Time.now,
+    Ticket.create!(**{ state_id: 4, group_id: 1, customer_id: 8, owner_id: 7, updated_by_id: 7, first_response_at: Time.now,
                        wasalx_bot_conversation: 'true', wasalx_bot_state: 'HUMAN', wasalx_connection_id: CONNECTION,
                        wasalx_group_id: 'chat-1' }.merge(changes))
   end
 
   def closed(**changes)
-    ticket(**changes).then { |row| [row, RATING.state_changed(row, closed: true, close_key: 'close-1')] }
+    ticket(**changes).then { |row| [row, RATING.state_changed(row, closed: true, close_key: "ticket-state:#{row.id}:4:#{CLOSED}")] }
   end
 
   def answer(row, text: '٥', message: 'wamid.1', at: Time.now, article: 1, chat: 'chat-1')
@@ -483,7 +502,7 @@ class PortalRatingContract < Minitest::Test
     end
     row, request = closed(group_id: 2)
     assert request
-    assert_nil RATING.state_changed(row, closed: true, close_key: 'close-1'), 'one row for one close'
+    assert_nil RATING.state_changed(row, closed: true, close_key: "ticket-state:#{row.id}:4:#{CLOSED}"), 'one row for one close'
     assert_equal 1, WasalxRatingRequest.rows.length
   end
 
@@ -499,6 +518,114 @@ class PortalRatingContract < Minitest::Test
     question.preferences = { 'wasalx_delivery_state' => 'FAILED_TERMINAL' }
     assert_nil RATING.ask(request), 'a failed question must not hold the lifecycle'
     assert_equal 2, Ticket::Article.rows.length
+  end
+
+  def test_delayed_job_uses_original_close_and_server_deadline_in_both_languages
+    save(delay_minutes: 60)
+    ['Thanks', 'شكرا'].zip([:question_en, :question_ar]).each do |text, key|
+      @now = Time.iso8601(CLOSED)
+      row, request = closed
+      Ticket::Article.create!(ticket_id: row.id, internal: false, sender_id: 2, body: text)
+      @now = Time.iso8601(EXPIRES) - Rational(1, 1_000_000)
+      id = RATING.ask(request)
+      question = Ticket::Article.find(id)
+      assert_equal input.fetch(key.to_s), question.body
+      assert_equal PREVIEW, Wasalx::ReplyPreview.calls.last.fetch(:rating)
+      assert_equal PREVIEW.merge('expires_at' => EXPIRES), question.bound_rating
+      assert_equal id, RATING.ask(request)
+      assert_equal EXPIRES, WasalxRatingRequest.find(request).delivery_window.fetch('expires_at')
+    end
+    assert_equal 2, Wasalx::ReplyPreview.calls.size
+    [0, 1].each do |seconds|
+      @now = Time.iso8601(CLOSED)
+      _, request = closed
+      @now = Time.iso8601(EXPIRES) + seconds
+      2.times { assert_nil RATING.ask(request) }
+      assert_equal 'SKIPPED', WasalxRatingRequest.find(request).state
+    end
+    assert_equal 4, Ticket::Article.rows.size
+  end
+
+  def test_delivery_window_migration_is_additive_and_repeatable
+    require_relative '../zammad-package/db/addon/wasalx/202701010001_add_wasalx_rating_delivery_window'
+    changes = []
+    migration = Class.new
+    migration.define_singleton_method(:column_exists?) { |table, column| changes.any? { |change| change.first(2) == [table, column] } }
+    migration.define_singleton_method(:add_column) { |*args, **options| changes << [*args, options] }
+    ActiveRecord.const_set(:Migration, migration)
+    2.times { AddWasalxRatingDeliveryWindow.up }
+    AddWasalxRatingDeliveryWindow.down
+    assert_equal [[:wasalx_rating_requests, :delivery_window, :jsonb, { null: true }]], changes
+  ensure
+    ActiveRecord.send(:remove_const, :Migration)
+  end
+
+  def test_legacy_pending_request_gets_fresh_proof_but_a_reassigned_customer_is_skipped
+    save
+    _, legacy = closed
+    WasalxRatingRequest.find(legacy).delivery_window = nil
+    assert_equal 1, RATING.ask(legacy)
+    assert_equal PREVIEW, Wasalx::ReplyPreview.calls.first.fetch(:rating)
+    row, request = closed
+    row.customer_id = 99
+    assert_nil RATING.ask(request)
+    assert_equal 1, Wasalx::ReplyPreview.calls.length
+    assert_equal 1, Ticket::Article.rows.length
+  end
+
+  def test_only_one_job_can_commit_after_a_concurrent_preview
+    save
+    _, request = closed
+    Wasalx::ReplyPreview.after_preview = lambda do
+      Wasalx::ReplyPreview.after_preview = nil
+      RATING.ask(request)
+    end
+    assert_equal 1, RATING.ask(request)
+    assert_equal 2, Wasalx::ReplyPreview.calls.length
+    assert_equal 1, Ticket::Article.rows.length
+    assert_equal 'ASKED', WasalxRatingRequest.find(request).state
+  end
+
+  def test_unknown_or_malformed_proof_never_falls_back_to_an_agent_reply
+    save
+    [nil, {}, { 'text' => 'ordinary' }, { 'rating' => nil }, { 'rating' => { 'version' => 2, 'expires_at' => EXPIRES } },
+     *[nil, 1, 'bad', EXPIRES.sub('.789', ''), EXPIRES.sub('Z', '+00:00'), '2026-02-31T12:00:00.789Z',
+       '2026-12-03T12:00:00.789Z'].map { |value| { 'rating' => { 'version' => 1, 'expires_at' => value } } }].each do |response|
+      Wasalx::ReplyPreview.result = response
+      _, id = closed
+      assert_nil RATING.ask(id), response.inspect
+      assert_equal 'SKIPPED', WasalxRatingRequest.find(id).state
+    end
+    assert_empty Ticket::Article.rows
+  end
+
+  def test_bad_or_stale_close_key_cannot_be_reconstructed_from_other_timestamps
+    save
+    ['close-1', "ticket-state:99:4:#{CLOSED}", "ticket-state:3:2:#{CLOSED}", "ticket-state:4:4:#{CLOSED.sub('456Z', 'Z')}"].each do |key|
+      _, id = closed
+      WasalxRatingRequest.find(id).close_key = key
+      assert_nil RATING.ask(id)
+    end
+    assert_empty Wasalx::ReplyPreview.calls
+    assert_empty Ticket::Article.rows
+  end
+
+  def test_recheck_after_preview_catches_expiry_reopen_rebinding_and_new_customer_message
+    save
+    [->(_) { @now = Time.iso8601(EXPIRES) },
+     ->(row) { RATING.state_changed(row, closed: false, close_key: 'open') },
+     ->(row) { row.wasalx_group_id = 'changed' },
+     ->(row) { row.wasalx_bot_state = 'BOT' },
+     ->(row) { row.group_id = 2 },
+     ->(_) { WasalxRatingSetting.rows.first.version += 1 },
+     ->(row) { Ticket::Article.create!(ticket_id: row.id, internal: false, sender_id: 2, body: 'More') }].each do |change|
+      @now = Time.iso8601(CLOSED)
+      row, id = closed
+      Wasalx::ReplyPreview.after_preview = -> { change.call(row) }
+      assert_nil RATING.ask(id)
+      refute_equal 'PENDING', WasalxRatingRequest.find(id).state
+    end
+    assert_equal ['More'], Ticket::Article.rows.map(&:body)
   end
 
   def test_closed_window_unanswered_case_and_lost_access_skip_for_good
@@ -548,6 +675,24 @@ class PortalRatingContract < Minitest::Test
     assert_equal 4, row.state_id
     assert_equal 1, Ticket::Article.rows.length
     assert_equal [%w[state score asked_at answered_at].sort], RATING.export(row.id).map { |item| item.keys.sort }
+  end
+
+  def test_reopen_identifies_only_the_committed_question_for_settlement
+    save
+    row, request = closed
+    intent = '91000000-0000-4000-8000-000000000001'
+    create = Ticket::Article.method(:create!)
+    reserved = lambda do |**values, &block|
+      create.call(**values, preferences: { 'wasalx_native_reply_intent_id' => intent }, &block)
+    end
+    id = Ticket::Article.stub(:create!, reserved) { RATING.ask(request) }
+    assert_equal 1, id
+    assert_equal({ 'connection_id' => CONNECTION, 'group_id' => row.wasalx_group_id, 'actor_id' => 7, 'intent_id' => intent },
+                 WasalxRatingRequest.find(request).delivery_window.fetch('reservation'))
+    assert_equal id, RATING.state_changed(row, closed: false, close_key: 'open')
+    assert_nil RATING.state_changed(row, closed: false, close_key: 'open')
+    assert_equal 'EXPIRED', WasalxRatingRequest.find(request).state
+    assert_nil RATING.ask(request)
   end
 
   def test_answer_after_a_reopen_belongs_to_the_conversation
