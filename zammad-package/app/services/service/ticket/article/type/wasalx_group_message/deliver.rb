@@ -220,23 +220,20 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   end
 
   def ensure_handoff_identity_snapshot!
-    snapshot = persisted_handoff_identity || self.class.handoff_identity_snapshot(ticket)
+    snapshot = persisted_handoff_identity
     preferences.delete(HANDOFF_IDENTITY_KEY.to_sym)
     preferences[HANDOFF_IDENTITY_KEY] = snapshot
   end
 
   def persisted_handoff_identity
-    return unless preferences.key?(HANDOFF_IDENTITY_KEY) || preferences.key?(HANDOFF_IDENTITY_KEY.to_sym)
-
     raw = preferences.fetch(HANDOFF_IDENTITY_KEY) { preferences.fetch(HANDOFF_IDENTITY_KEY.to_sym) }
     fail_permanently!('WasalX handoff identity snapshot is invalid') unless raw.is_a?(Hash)
 
     handoff = raw.transform_keys(&:to_s)
     binding = self.class.ticket_binding(ticket)
-    # Pre-upgrade snapshots contain only generic fields. Bind those once, but
-    # never let a partial or changed binding retarget an admitted reply.
-    saved = handoff.slice(*binding.keys)
-    fail_permanently!('WasalX destination changed') unless saved.empty? || saved == binding
+    # A merge can reassign the article before the job loads it. The current
+    # ticket alone cannot prove where the agent intended to send the reply.
+    fail_permanently!('WasalX destination changed') unless handoff.slice(*binding.keys) == binding
 
     generic = handoff.slice(*HANDOFF_FIELDS).transform_values do |value|
       self.class.normalized_handoff_text(value)

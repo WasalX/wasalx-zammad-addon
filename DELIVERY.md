@@ -48,7 +48,7 @@ Use [release categories](.github/release.yml) to organize changelog labels. The 
 
 The article callback checks the locked ticket destination before accepting a reply. Neutral routes carry both `channel` and `conversation_id`. A nonblank `group_id` must match the conversation. Legacy WhatsApp replies still require their group or direct chat ID. The preflight endpoint must return `available: true` and a boolean `keep_open`.
 
-Queued replies preserve the original message context. A changed ticket, connection, group or neutral conversation prevents delivery. Older snapshots without ticket bindings acquire them on the first validated delivery attempt.
+Queued replies preserve the original message context. A changed ticket, connection, group or neutral conversation prevents delivery. Older queued replies without a saved ticket, connection and chat binding fail terminally without contacting WasalX. Check the recipient and delivery history before composing a new reply. Already accepted replies retain their delivery receipt.
 
 ## Deviations
 
