@@ -6,6 +6,7 @@ Zammad::Application.routes.draw do
   get '/api/v1/wasalx/service/readiness', to: 'api/v1/wasalx#service_readiness'
   get '/api/v1/wasalx/service/catalog', to: 'api/v1/wasalx#service_catalog'
   post '/api/v1/wasalx/privacy', to: 'api/v1/wasalx#privacy_operation'
+  post '/api/v1/wasalx/mailbox-oauth/target', to: 'api/v1/wasalx_mailbox_oauth_targets#create'
   post '/api/v1/wasalx/membership', to: 'api/v1/wasalx_memberships#create'
   post '/api/v1/wasalx/portal-workspace/upload', to: 'api/v1/wasalx_portal_workspace#upload'
   post '/api/v1/wasalx/portal-workspace', to: 'api/v1/wasalx_portal_workspace#create'
