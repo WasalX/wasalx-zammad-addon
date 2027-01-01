@@ -16,21 +16,44 @@ module Wasalx
       'microsoft_365' => %w[outlook.office365.com smtp.office365.com].freeze
     }.freeze
 
+    ADAPTERS = { inbound: 'wasalx_oauth_imap', outbound: 'wasalx_oauth_smtp' }.freeze
+
+    def self.profile?(settings)
+      settings.key?(:wasalx_oauth_provider) || ADAPTERS.any? do |direction, adapter|
+        settings[direction].is_a?(Hash) && settings[direction][:adapter] == adapter
+      end
+    end
+
     def self.options(provider, address)
       imap, smtp = HOSTS.fetch(provider)
       {
         wasalx_oauth_provider: provider,
         inbound: {
-          adapter: 'wasalx_oauth_imap',
+          adapter: ADAPTERS.fetch(:inbound),
           options: { host: imap, port: 993, user: address, ssl: 'on', ssl_verify: true,
                      keep_on_server: true, folder: 'INBOX' }
         },
         outbound: {
-          adapter: 'wasalx_oauth_smtp',
+          adapter: ADAPTERS.fetch(:outbound),
           options: { host: smtp, port: 587, user: address, ssl: false, ssl_verify: true,
                      openssl_verify_mode: 'peer', enable_starttls_auto: false, wasalx_require_starttls: true }
         }
       }
+    end
+
+    def self.allowed?(provider, address)
+      HOSTS.key?(provider) && PortalMailboxAdministration.hosts_allowed?(*HOSTS.fetch(provider)) &&
+        address.is_a?(String) && address.bytesize.between?(3, 255) &&
+        address.match?(/\A[^[:space:][:cntrl:]<>@]+@[^[:space:][:cntrl:]<>@]+\z/)
+    end
+
+    # Enrollment, projection and the broker must agree on the entire credential-free profile.
+    def self.provider_for(settings, address)
+      provider = settings[:wasalx_oauth_provider]
+      return unless allowed?(provider, address)
+      return unless settings.deep_stringify_keys.eql?(options(provider, address).deep_stringify_keys)
+
+      provider
     end
 
     def self.protect
@@ -99,14 +122,9 @@ module Wasalx
       addresses = PortalMailboxAdministration.address_rows(channel, limit: 2)
       address_id, address, _name, active = addresses.first
       raise Unavailable unless sender && addresses.one? && address_id == sender && active == true
-      raise Unavailable unless address.is_a?(String) && address.bytesize.between?(3, 255) &&
-                               address.match?(/\A[^[:space:][:cntrl:]<>@]+@[^[:space:][:cntrl:]<>@]+\z/)
+      provider = self.class.provider_for(channel.options, address)
+      raise Unavailable unless provider
 
-      provider = channel.options.fetch(:wasalx_oauth_provider)
-      expected = self.class.options(provider, address)
-      raise Unavailable unless channel.options.deep_stringify_keys == expected.deep_stringify_keys
-
-      PortalMailboxAdministration.assert_allowed_hosts!(*HOSTS.fetch(provider))
       tenant = ENV.fetch('WASALX_TENANT_ID')
       instance = ENV.fetch('WASALX_ZAMMAD_INSTANCE_ID')
       raise Unavailable unless [tenant, instance].all? { |id| PortalDelegation::UUID.match?(id) }
