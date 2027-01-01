@@ -72,13 +72,14 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
 
         begin
           validate_article!
-          validate_ticket!
+          survey = Wasalx::RatingWindow.for_delivery(article, ticket)
+          validate_ticket! unless survey[:rating_invalidated]
           attachments = attachment_descriptors
           begin_delivery!
 
           response = Wasalx::Client.post(
             '/internal/v1/zammad/outbound',
-            outbound_payload(attachments),
+            outbound_payload(attachments).merge(survey),
             scope: 'zammad:outbound',
             actor: agent_actor
           )
@@ -189,7 +190,6 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   end
 
   def outbound_payload(attachments)
-    rating = Wasalx::RatingWindow.for_delivery(article, ticket)
     handoff = persisted_handoff_identity || fail_permanently!('WasalX handoff identity snapshot is missing')
     generic = if handoff['state'] == HANDOFF_STATE_PRESENT
                 {
@@ -203,7 +203,6 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
 
     {
       native_reply_intent_id: preferences['wasalx_native_reply_intent_id'],
-      rating: rating,
       tenant_id: environment_uuid('WASALX_TENANT_ID'),
       connection_id: ticket.wasalx_connection_id,
       group_id: ticket.wasalx_group_id,

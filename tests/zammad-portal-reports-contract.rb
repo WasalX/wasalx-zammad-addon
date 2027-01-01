@@ -680,7 +680,15 @@ class PortalRatingContract < Minitest::Test
   def test_reopen_identifies_only_the_committed_question_for_settlement
     save
     row, request = closed
-    id = RATING.ask(request)
+    intent = '91000000-0000-4000-8000-000000000001'
+    create = Ticket::Article.method(:create!)
+    reserved = lambda do |**values, &block|
+      create.call(**values, preferences: { 'wasalx_native_reply_intent_id' => intent }, &block)
+    end
+    id = Ticket::Article.stub(:create!, reserved) { RATING.ask(request) }
+    assert_equal 1, id
+    assert_equal({ 'connection_id' => CONNECTION, 'group_id' => row.wasalx_group_id, 'actor_id' => 7, 'intent_id' => intent },
+                 WasalxRatingRequest.find(request).delivery_window.fetch('reservation'))
     assert_equal id, RATING.state_changed(row, closed: false, close_key: 'open')
     assert_nil RATING.state_changed(row, closed: false, close_key: 'open')
     assert_equal 'EXPIRED', WasalxRatingRequest.find(request).state

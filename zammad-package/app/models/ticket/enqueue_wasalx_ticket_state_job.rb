@@ -17,7 +17,10 @@ module Ticket::EnqueueWasalxTicketStateJob
 
   def ticket_enqueue_wasalx_ticket_state_job
     return true if Setting.get('import_mode')
-    return true unless saved_change_to_state_id?
+    unless saved_change_to_state_id?
+      wasalx_invalidate_rating if previous_changes.keys.intersect?(%w[customer_id wasalx_connection_id wasalx_group_id])
+      return true
+    end
 
     state = Ticket::State.lookup(id: state_id)
     return true if state.nil?
@@ -39,10 +42,7 @@ module Ticket::EnqueueWasalxTicketStateJob
       'idempotency_key' => idempotency_key
     }
     rating_id = wasalx_rating_transition(state_type, idempotency_key, customer_command_id)
-    if rating_id
-      key = state_type.name.to_s == 'closed' ? 'rating_request_id' : 'expired_rating_article_id'
-      payload[key] = rating_id
-    end
+    payload['rating_request_id'] = rating_id if rating_id
     # A reply may save another instance of this Ticket in the same transaction.
     # Public transaction callbacks preserve this actual transition independently
     # of Active Record's final model-instance selection and discard it on rollback.
@@ -66,9 +66,18 @@ module Ticket::EnqueueWasalxTicketStateJob
     closed = state_type.name.to_s == 'closed'
     previous = Ticket::State.lookup(id: state_id_before_last_save)
     already = closed && previous && Ticket::StateType.lookup(id: previous.state_type_id)&.name.to_s == 'closed'
-    return if already || (closed && customer_command_id)
+    return if already && state_id_before_last_save == state_id
+    return wasalx_invalidate_rating if !closed || already || customer_command_id
 
-    Wasalx::PortalRating.state_changed(self, closed: closed, close_key: close_key)
+    Wasalx::PortalRating.state_changed(self, closed: true, close_key: close_key)
+  end
+
+  # Persist EXPIRED inside the update, then wake the committed article even
+  # when a later transition supersedes the lifecycle projection callback.
+  def wasalx_invalidate_rating
+    article_id = Wasalx::PortalRating.state_changed(self, closed: false, close_key: nil)
+    self.class.current_transaction.after_commit { CommunicateWasalxJob.perform_later(article_id) } if article_id
+    nil
   end
 
   def wasalx_customer_close_receipt(command_id, payload)

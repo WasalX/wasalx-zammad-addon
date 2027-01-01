@@ -39,7 +39,7 @@ module Wasalx
           asked = WasalxRatingRequest.find_by(ticket_id: ticket.id, state: 'ASKED')
           WasalxRatingRequest.where(ticket_id: ticket.id, state: %w[PENDING ASKED])
                              .update_all(state: 'EXPIRED', updated_at: Time.now.utc)
-          asked&.article_id if asked&.delivery_window
+          asked.article_id if asked&.delivery_window&.key?('reservation')
         end
       rescue StandardError => e
         Rails.logger.error("event=wasalx_rating_state_failed ticket_id=#{ticket.id} error=#{e.class.name}")
@@ -165,7 +165,7 @@ module Wasalx
             raise ArgumentError unless latest_customer_message(ticket)&.id == message&.id
 
             RatingWindow.require_open!(rating)
-            store_question(request, ticket, author, body, rating, destination)
+            store_question(request, ticket, author, body, rating)
           end
         end
       rescue StandardError => e
@@ -175,13 +175,13 @@ module Wasalx
         skip(request)
       end
 
-      def store_question(request, ticket, author, body, rating, destination)
+      def store_question(request, ticket, author, body, rating)
         article = Ticket::Article.create!(
           ticket_id: ticket.id, type: Ticket::Article::Type.lookup(name: 'wasalx group message'),
           sender: Ticket::Article::Sender.lookup(name: 'Agent'), internal: false, body: body,
           content_type: 'text/plain', created_by_id: author.id, updated_by_id: author.id
         ) { |record| record.bind_wasalx_rating!(rating) }
-        window = rating.except('closed_at').merge('destination_sha256' => destination)
+        window = RatingWindow.snapshot(rating, ticket, article)
         request.update!(state: 'ASKED', article_id: article.id, asked_at: article.created_at, delivery_window: window)
       end
 

@@ -26,15 +26,21 @@ module Wasalx
       instant
     end
 
-    def preview(request, ticket, reopened: false)
+    def close_identity(request, ticket)
       match = /\Aticket-state:([1-9]\d*):([1-9]\d*):(.+)\z/.match(request.close_key)
       raise ArgumentError unless match && request.ticket_id == ticket.id && match[1] == ticket.id.to_s
-      raise ArgumentError unless reopened || match[2] == ticket.state_id.to_s
 
       closed = match[3]
       raise ArgumentError if timestamp(closed, 6) > Time.now
 
-      { 'version' => 1, 'closed_at' => closed }
+      [match[2], { 'version' => 1, 'closed_at' => closed }]
+    end
+
+    def preview(request, ticket)
+      state, preview = close_identity(request, ticket)
+      raise ArgumentError unless state == ticket.state_id.to_s
+
+      preview
     end
 
     def proof(preview, response)
@@ -51,47 +57,64 @@ module Wasalx
       raise ArgumentError unless timestamp(rating.fetch('expires_at'), 3) > Time.now
     end
 
-    # A reopen may win the race with the communication job. Only a committed,
-    # newer platform event proves admission can no longer queue the question.
-    def reopen_projected(article_id, transition)
-      request = WasalxRatingRequest.find_by(article_id: article_id)
-      return unless request&.state == 'EXPIRED' && request.ticket_id.to_s == transition[:ticket_id].to_s
-      return unless request.delivery_window.is_a?(Hash)
-
-      article = Ticket::Article.find_by(id: article_id)
-      preferences = article&.preferences || {}
-      return if preferences['wasalx_native_reply_intent_id'].to_s.empty? || !preferences['wasalx_delivery_id'].to_s.empty?
-
-      request.update!(delivery_window: request.delivery_window.merge('reopened_at' => transition.fetch(:transitioned_at)))
-      CommunicateWasalxJob.perform_later(article_id)
+    # Only a reserved question needs its original routing for terminal
+    # settlement. These values come from the locked article creation, never
+    # from a later customer, agent request or replacement ticket route.
+    def snapshot(rating, ticket, article)
+      window = rating.except('closed_at').merge('destination_sha256' => destination(ticket))
+      intent = (article.preferences || {})['wasalx_native_reply_intent_id']
+      if intent
+        window['reservation'] = { 'connection_id' => ticket.wasalx_connection_id, 'group_id' => ticket.wasalx_group_id,
+                                  'actor_id' => article.created_by_id, 'intent_id' => intent }
+      end
+      window
     end
 
-    # The unique article index also identifies questions committed before this
-    # contract. A missing deadline on such a row is never an ordinary reply.
+    # The article index also identifies pre-upgrade questions. A missing
+    # deadline is never permission to retry them as ordinary agent replies.
     def for_delivery(article, ticket)
       request = WasalxRatingRequest.find_by(article_id: article.id)
-      return unless request
+      return {} unless request
 
-      # The delivery transaction has just updated the ticket status. Refresh
-      # the instance loaded before the article lock to see a concurrent reopen.
-      ticket.reload
-      window = request.delivery_window
-      raise ArgumentError unless window.is_a?(Hash) && window['destination_sha256'] == destination(ticket)
+      # Serialize the decision with native updates through the outbound POST.
+      # In particular an intervening reopen may already have been superseded.
+      ticket.with_lock do
+        request.reload
+        window = request.delivery_window
+        raise ArgumentError unless window.is_a?(Hash) && request.article_id == article.id && article.ticket_id == ticket.id
 
-      intent = !(article.preferences || {})['wasalx_native_reply_intent_id'].to_s.empty?
-      reopened = request.state == 'EXPIRED' && intent
-      rating = proof(preview(request, ticket, reopened: reopened), window)
-      if reopened
-        # Never send the stale question while its reopen is still in flight.
-        raise Wasalx::Client::TemporaryRequestFailed, 'Rating reopen pending' unless window['reopened_at']
-        raise ArgumentError unless timestamp(window['reopened_at'], 6) > timestamp(rating.fetch('closed_at'), 6)
-      else
-        raise ArgumentError unless request.state == 'ASKED' &&
-                                   ticket.wasalx_bot_conversation.to_s == 'true' && ticket.wasalx_bot_state == 'HUMAN'
-        # Even after expiry a committed native intent needs a terminal receipt.
-        require_open!(rating) unless intent
+        state, original = close_identity(request, ticket)
+        rating = proof(original, window)
+        intent = (article.preferences || {})['wasalx_native_reply_intent_id']
+        reservation = window['reservation']
+        validate_reservation!(reservation, intent, article) if reservation || intent
+
+        if request.state == 'ASKED' && state == ticket.state_id.to_s && current_destination?(window, ticket)
+          require_open!(rating) unless intent
+          next { rating: rating }
+        end
+
+        # Invalidation sticks even if the customer is changed back between
+        # attempts. The platform can only settle or replay this reservation.
+        raise ArgumentError unless reservation && %w[ASKED EXPIRED].include?(request.state)
+
+        request.update!(state: 'EXPIRED') if request.state == 'ASKED'
+        { rating: rating, rating_invalidated: true, connection_id: reservation.fetch('connection_id'),
+          group_id: reservation.fetch('group_id') }
       end
-      rating
+    end
+
+    def current_destination?(window, ticket)
+      ticket.wasalx_bot_conversation.to_s == 'true' && ticket.wasalx_bot_state == 'HUMAN' &&
+        ticket.customer_id && ticket.wasalx_connection_id.present? && ticket.wasalx_group_id.present? &&
+        window['destination_sha256'] == destination(ticket)
+    end
+
+    def validate_reservation!(reservation, intent, article)
+      raise ArgumentError unless reservation.is_a?(Hash) && intent.is_a?(String) && !intent.empty? &&
+                                 reservation['intent_id'] == intent && reservation['actor_id'] == article.created_by_id &&
+                                 reservation['connection_id'].is_a?(String) && reservation['connection_id'].present? &&
+                                 reservation['group_id'].is_a?(String) && reservation['group_id'].present?
     end
   end
 end

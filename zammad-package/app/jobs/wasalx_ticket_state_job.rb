@@ -17,7 +17,6 @@ class WasalxTicketStateJob < ApplicationJob
     # This native-only barrier is excluded from the stable API fingerprint.
     # Waiting never sends a message or changes the original close timestamp.
     # The rating question goes out first, while this conversation still accepts a normal reply.
-    expired = normalized.delete(:expired_rating_article_id)
     rating = normalized.delete(:rating_request_id)
     pending = Array(normalized.delete(:pending_article_ids)) + [rating && Wasalx::PortalRating.ask(rating)].compact
     pending.each do |article_id|
@@ -43,9 +42,6 @@ class WasalxTicketStateJob < ApplicationJob
     )
     if response['state'] == 'BLOCKED_EFFECTS'
       raise Wasalx::Client::TemporaryRequestFailed, 'WasalX ticket closure is waiting for delivery settlement'
-    end
-    if expired && %w[APPLIED IGNORED_STALE NO_CORRELATION].include?(response['state'])
-      Wasalx::RatingWindow.reopen_projected(expired, normalized)
     end
     response
   end
