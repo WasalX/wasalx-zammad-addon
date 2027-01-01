@@ -100,7 +100,7 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
 
           response = Wasalx::Client.post(
             '/internal/v1/zammad/outbound',
-            outbound_payload(attachments).merge(survey),
+            outbound_payload(attachments, survey).merge(survey),
             scope: 'zammad:outbound',
             actor: agent_actor
           )
@@ -202,7 +202,7 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
     )
   end
 
-  def outbound_payload(attachments)
+  def outbound_payload(attachments, survey)
     handoff = preferences.fetch(HANDOFF_IDENTITY_KEY)
     destination = self.class.outbound_destination(handoff)
     {
@@ -216,7 +216,7 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
       reply_to_article_id: reply_to_article_id,
       idempotency_key: idempotency_key,
       internal: false,
-      agent: agent_identity,
+      agent: agent_identity(survey),
       attachments: attachments
     }.compact
   end
@@ -229,7 +229,6 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
                 self.class.ticket_binding(ticket)
               end
     snapshot = persisted_handoff_identity(binding, survey.key?(:rating))
-    self.class.outbound_destination(snapshot)
     preferences.delete(HANDOFF_IDENTITY_KEY.to_sym)
     preferences[HANDOFF_IDENTITY_KEY] = snapshot
   end
@@ -256,6 +255,8 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
     end
     snapshot = binding.merge('state' => handoff['state']).merge(generic)
     fail_permanently!('Invalid survey destination') if verified_survey && !self.class.whatsapp_chat?(snapshot)
+    self.class.outbound_destination(snapshot)
+    bind_legacy_survey_author! if verified_survey && saved.empty?
     # A legacy WhatsApp group/chat remains authoritative across later message
     # links. Neutral replies must still belong to the admitted conversation.
     unless self.class.whatsapp_chat?(snapshot)
@@ -274,8 +275,24 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
     )
   end
 
-  def agent_identity
+  # Older questions used the profile at first send. Never treat a native
+  # contact fallback as proof of a previously attempted display name.
+  def bind_legacy_survey_author!
+    name = current_agent_identity.fetch(:display_name)
+    fail_permanently!('Unverified rating author') if delivery_attempts.positive? && article.from != name
+    article.from = name
+  end
+
+  def current_agent_identity
     Service::Ticket::WasalxReplyContext.agent_identity(user: article.created_by, id: article.created_by_id)
+  end
+
+  def agent_identity(survey)
+    return current_agent_identity unless survey.key?(:rating)
+
+    # The platform fingerprints this name. Authorization still uses the
+    # current user and memberships in agent_actor on every attempt.
+    Service::Ticket::WasalxReplyContext.named_agent(id: article.created_by_id, name: article.from)
   end
 
   def agent_actor

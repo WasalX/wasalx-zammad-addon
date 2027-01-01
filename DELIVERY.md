@@ -54,6 +54,8 @@ Upgrade the platform API and delivery workers to the [rating v1 contract](https:
 
 Pending closes use the original UTC transition in the close key. A missing or invalid preview deadline skips the question. The rating row stores the destination digest and original millisecond deadline with the article ID, never a new deadline based on job time. Existing committed questions without proof fail closed. A ticket erasure removes the row, and exports omit these delivery fields.
 
+Rating articles use their existing sender field for the sanitized agent name. Retries keep that name even after a profile change and use current access permissions. Older questions with a previous attempt and conflicting sender evidence fail closed. No additional copy of the name is stored in the rating row or article preferences.
+
 The platform checks the customer window at admission and dispatch. For a reserved question the rating row also retains the original connection, chat, actor and intent IDs. Reopening, changing closed states or changing recipients invalidates the question inside the native update. Communication sends the original reservation with top-level `rating_invalidated: true` for a terminal receipt, even if a later update supersedes the reopen. Retries keep the original article key and recover an existing receipt if admission already won. An accepted send cannot be recalled. Ordinary replies omit both rating fields.
 
 ## Releases and DEV promotion

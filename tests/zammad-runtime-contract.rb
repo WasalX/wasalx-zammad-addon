@@ -2627,6 +2627,33 @@ class ZammadRuntimeContractTest
     )
   end
 
+  def test_rating_never_uses_a_native_contact_fallback_as_the_sender
+    article, ticket = register(FakeArticle.new)
+    article.created_by.firstname = article.created_by.lastname = nil
+    article.from = '+12025550123'
+    article.bind_wasalx_rating!(RATING)
+    Time.stub(:now, Time.iso8601(RATING.fetch('closed_at'))) do
+      assert article.send(:ticket_article_preflight_wasalx_outbound)
+      assert_equal 'Agent', article.from
+      rating_fixture(article, ticket)
+      article.created_by.firstname = 'Renamed'
+      CommunicateWasalxJob.new.perform(article.id)
+    end
+    assert_equal({ id: '77', display_name: 'Agent' }, Wasalx::Client.calls.last.fetch(:payload).fetch(:agent))
+  end
+
+  def test_pre_upgrade_attempt_with_unverifiable_sender_never_posts
+    article, = reserved_question
+    article.from = 'Original Agent'
+    article.preferences['delivery_retry'] = 1
+    Time.stub(:now, Time.iso8601(RATING.fetch('closed_at'))) do
+      assert_raises(Wasalx::Client::PermanentRequestFailed) { CommunicateWasalxJob.new.perform(article.id) }
+    end
+    assert_equal 'Original Agent', article.from
+    assert_empty Wasalx::Client.calls
+    assert_equal 'FAILED_TERMINAL', article.preferences.fetch('wasalx_delivery_state')
+  end
+
   def test_committed_rating_keeps_original_proof_on_intent_and_retry_across_deadline
     article = nil
     direct_reply_fixture do |question, ticket, calls|
@@ -2636,11 +2663,13 @@ class ZammadRuntimeContractTest
         assert article.send(:ticket_article_preflight_wasalx_outbound)
       end
       assert_equal RATING, calls.fetch(0)[1].fetch(:rating)
+      assert_equal 'Alice Operator', article.from
       row = rating_fixture(article, ticket)
       assert_equal calls.first[1].fetch(:operation_id), row.delivery_window.dig('reservation', 'intent_id')
     end
     # A fresh worker knows just the article ID and the committed records.
     reloaded = FakeArticle.new
+    reloaded.from = article.from
     reloaded.preferences = JSON.parse(JSON.generate(article.preferences))
     Ticket::Article.records[article.id] = reloaded
     job = CommunicateWasalxJob.new
@@ -2649,6 +2678,7 @@ class ZammadRuntimeContractTest
     Time.stub(:now, deadline - 1) do
       assert_raises(Wasalx::Client::TemporaryRequestFailed) { job.perform(article.id) }
     end
+    reloaded.created_by.firstname = 'Renamed'
     Wasalx::Client.error = nil
     Wasalx::Client.response = { 'state' => 'FAILED_TERMINAL', 'id' => 'receipt' }
     Time.stub(:now, deadline) { 2.times { job.perform(article.id) } }
@@ -2843,6 +2873,7 @@ class ZammadRuntimeContractTest
       setup
       article, ticket, = reserved_question
       if bound
+        article.from = 'Alice Operator'
         article.preferences['wasalx_handoff_identity'] =
           Service::Ticket::Article::Type::WasalxGroupMessage::Deliver.handoff_identity_snapshot(ticket)
       end
@@ -2865,6 +2896,8 @@ class ZammadRuntimeContractTest
     Time.stub(:now, Time.iso8601(RATING.fetch('closed_at')) + 1) do
       Wasalx::Client.error = Wasalx::Client::TemporaryRequestFailed.new('lost response')
       assert_raises(Wasalx::Client::TemporaryRequestFailed) { job.perform(article.id) }
+      article.created_by.firstname = 'Renamed'
+      article.created_by.read_group_ids = [4]
       row.state = 'EXPIRED'
       ticket.define_singleton_method(:state_id) { 2 }
       Wasalx::Client.error = nil
@@ -2874,7 +2907,10 @@ class ZammadRuntimeContractTest
     assert_equal 2, Wasalx::Client.calls.size
     first, replay = Wasalx::Client.calls.map { |call| call.fetch(:payload) }
     refute first.key?(:rating_invalidated)
+    assert_equal({ id: '77', display_name: 'Alice Operator' }, first.fetch(:agent))
     assert_equal first.merge(rating_invalidated: true), replay
+    assert_equal [[4, 9], [4]], Wasalx::Client.calls.map { |call| call.fetch(:actor).fetch(:group_ids) }
+    refute_includes JSON.generate([article.preferences, row.delivery_window]), 'Alice Operator'
     assert_equal 'already-admitted', article.preferences.fetch('wasalx_delivery_id')
   end
 
@@ -2898,8 +2934,10 @@ class ZammadRuntimeContractTest
     refute payload.key?(:native_reply_intent_id)
     ordinary, = register_bound_reply(FakeArticle.new(id: 10), ticket)
     ordinary.preferences['wasalx_rating'] = RATING
+    ordinary.from = 'Untrusted'
     CommunicateWasalxJob.new.perform(ordinary.id)
     refute Wasalx::Client.calls.last.fetch(:payload).key?(:rating)
+    assert_equal 'Alice Operator', Wasalx::Client.calls.last.fetch(:payload).dig(:agent, :display_name)
   end
 
   def test_stale_missing_or_corrupt_rating_proof_can_never_become_an_ordinary_delivery

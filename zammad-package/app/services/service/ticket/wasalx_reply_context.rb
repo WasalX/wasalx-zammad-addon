@@ -32,11 +32,15 @@ class Service::Ticket::WasalxReplyContext < Service::Base
 
   def self.agent_identity(user:, id:)
     raise ArgumentError, 'Agent identity is missing' if user.nil?
-    agent_id = Integer(id)
-    raise ArgumentError, 'Agent identity is invalid' if agent_id <= 0
-
     name = [user.respond_to?(:firstname) ? user.firstname : nil,
             user.respond_to?(:lastname) ? user.lastname : nil].compact.join(' ')
+    named_agent(id: id, name: name)
+  end
+
+  def self.named_agent(id:, name:)
+    agent_id = Integer(id)
+    raise ArgumentError, 'Agent identity is invalid' if agent_id <= 0 || !name.is_a?(String)
+
     name = name.unicode_normalize(:nfc).gsub(/[[:cntrl:]\u200B-\u200F\u202A-\u202E\u2060-\u206F]/, ' ').gsub(/\s+/, ' ').strip[0, 80]
     { id: agent_id.to_s, display_name: name.empty? ? 'Agent' : name }
   end

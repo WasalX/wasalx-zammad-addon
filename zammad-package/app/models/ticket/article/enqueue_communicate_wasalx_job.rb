@@ -71,7 +71,12 @@ module Ticket::Article::EnqueueCommunicateWasalxJob
         raise ArgumentError, 'WasalX destination changed'
       end
 
-      Wasalx::RatingWindow.require_open!(@wasalx_rating) if @wasalx_rating
+      if @wasalx_rating
+        Wasalx::RatingWindow.require_open!(@wasalx_rating)
+        # Zammad already stores the author here. Use the preview's name-only
+        # format instead of fullname's optional phone or mobile fallback.
+        self.from = Service::Ticket::WasalxReplyContext.agent_identity(user: user, id: created_by_id).fetch(:display_name)
+      end
       if available['keep_open']
         raise ArgumentError, 'Invalid native reply destination' unless delivery.whatsapp_chat?(handoff)
         raise ArgumentError, 'Agent access unavailable' unless user.active && user.permissions?('ticket.agent') &&
