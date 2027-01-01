@@ -28,6 +28,10 @@ class Integer
   alias minute minutes
 end
 
+class Array
+  def exclude?(value) = !include?(value)
+end
+
 class Object
   def blank? = respond_to?(:empty?) ? empty? : !self
   def present? = !blank?
@@ -55,6 +59,7 @@ end
 module Rails
   def self.logger = self
   def self.info(message) = (@messages ||= []) << message
+  def self.error(message) = info(message)
   def self.messages = @messages
 end
 
@@ -75,7 +80,14 @@ end
 
 class Channel
   module Driver; end
-  class EmailParser; end
+  class EmailParser
+    class MessageValidator
+      def initialize(*) = nil
+      def fresh_verify_message? = false
+      def already_imported?(*) = false
+      def too_large? = false
+    end
+  end
   module EmailHelper
     def prepare_idn_outbound(attributes) = attributes
   end
@@ -217,10 +229,68 @@ class MailboxOauthContractTest < Minitest::Test
                     'INBOX', %w[NOT SEEN], :closed], events
       assert_equal expected_binding('imap', provider), @bindings.last
       assert_equal original, Marshal.dump(@channel.options)
+      refute driver.instance_variable_get(:@options).key?(:user)
       refute_includes driver.instance_variable_get(:@options).inspect, TOKEN
       refute_includes Rails.messages.inspect, TOKEN
       refute_includes Rails.messages.inspect, ADDRESS
     end
+  end
+
+  def fetch_one_message(driver, timeout: nil, &process)
+    driver.define_singleton_method(:process, &process)
+    socket = Object.new
+    socket.define_singleton_method(:authenticate) { |*| }
+    socket.define_singleton_method(:select) { |_| }
+    socket.define_singleton_method(:capabilities) { [] }
+    socket.define_singleton_method(:search) { |_| [1] }
+    socket.define_singleton_method(:fetch) do |_id, fields|
+      if fields == 'RFC822'
+        raise Timeout::Error, 'body timeout' if timeout == :body
+
+        [OpenStruct.new(attr: { 'RFC822' => 'synthetic message' })]
+      else
+        [OpenStruct.new(attr: { 'RFC822.SIZE' => 17, 'FLAGS' => [] })]
+      end
+    end
+    socket.define_singleton_method(:store) do |*|
+      raise Timeout::Error, 'flag timeout' if timeout == :flags
+    end
+    socket.define_singleton_method(:disconnect) {}
+    Net::IMAP.stub(:new, socket) { driver.fetch(@inbound, @channel) }
+  end
+
+  def test_native_processing_uses_the_row_authorized_after_the_broker_call
+    Channel.row = @channel.dup
+    broker = @broker
+    @broker = lambda do |binding|
+      Channel.row = Channel.row.dup
+      broker.call(binding)
+    end
+    driver = imap
+    @channel.group_id = 99
+    processed = []
+    result = Time.stub(:now, NOW) { fetch_one_message(driver) { |channel, *| processed << channel } }
+    assert_equal 1, result.fetch(:fetched)
+    assert_equal [8], processed.map(&:group_id)
+    assert_same Channel.row, processed.first
+    assert_equal '8', @bindings.fetch(0).fetch('team_id')
+    assert_equal 99, @channel.group_id
+  end
+
+  def test_native_body_timeout_log_omits_mailbox_identity
+    assert_denied { fetch_one_message(imap, timeout: :body) { flunk 'unexpected processing' } }
+    assert_match(/Unable to fetch email .*body timeout/, Rails.messages.last)
+    refute_includes Rails.messages.inspect, ADDRESS
+    refute_includes Rails.messages.inspect, TOKEN
+  end
+
+  def test_native_flag_timeout_log_omits_mailbox_identity
+    processed = []
+    assert_denied { fetch_one_message(imap, timeout: :flags) { |_, body, _| processed << body } }
+    assert_equal ['synthetic message'], processed
+    assert_match(/Unable to set \+FLAGS .*flag timeout/, Rails.messages.last)
+    refute_includes Rails.messages.inspect, ADDRESS
+    refute_includes Rails.messages.inspect, TOKEN
   end
 
   def test_native_smtp_preserves_bcc_and_delivers_once_without_exposing_token_to_mail
@@ -403,6 +473,7 @@ class MailboxOauthContractTest < Minitest::Test
     Net::IMAP.stub(:new, socket) { assert_denied { driver.fetch(@inbound, @channel) } }
     assert_equal 1, closed
     assert_nil driver.instance_variable_get(:@imap)
+    refute driver.instance_variable_get(:@options).key?(:user)
     refute_includes driver.instance_variable_get(:@options).inspect, TOKEN
     refute_includes Rails.messages.inspect, TOKEN
   end

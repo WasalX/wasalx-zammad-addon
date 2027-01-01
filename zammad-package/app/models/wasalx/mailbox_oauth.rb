@@ -59,7 +59,7 @@ module Wasalx
     end
 
     def authenticate
-      assert_current!
+      authorized_channel!
       result = @broker.call(@binding)
       raise Unavailable unless result.is_a?(Hash) && result.keys.sort == %w[access_token binding expires_at] &&
                                result['binding'] == @binding
@@ -69,20 +69,24 @@ module Wasalx
       raise Unavailable unless token.is_a?(String) && token.bytesize.between?(1, 32_768) &&
                                token.match?(/\A[!-~]+\z/) && expires.is_a?(Integer)
 
-      assert_current!
+      channel = authorized_channel!
       now = (Time.now.to_r * 1000).to_i
       raise Unavailable unless expires > now && expires <= now + 86_400_000
 
-      yield token
+      yield token, channel
     end
 
     private
 
-    def assert_current!
+    def authorized_channel!
       # A request-scoped Active Record query cache must not hide a pause or
       # sender change while the broker was obtaining a credential.
-      current = Channel.uncached { binding_for(Channel.find(@channel_id)) }
-      raise Unavailable unless current == @binding
+      Channel.uncached do
+        channel = Channel.find(@channel_id)
+        raise Unavailable unless binding_for(channel) == @binding
+
+        channel
+      end
     end
 
     def binding_for(channel)

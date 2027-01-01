@@ -15,7 +15,6 @@ class Wasalx::MailboxOauthImap < Channel::Driver::Imap
     Wasalx::MailboxOauth.protect do
       raise ArgumentError unless channel.equal?(@bound_channel)
 
-      # BaseEmailInbound keeps @options during message processing.
       super(@mailbox.transport(options), channel)
     ensure
       disconnect
@@ -37,10 +36,17 @@ class Wasalx::MailboxOauthImap < Channel::Driver::Imap
 
   def setup_connection(options, check: false)
     Wasalx::MailboxOauth.protect do
-      raise ArgumentError if check || Net::IMAP.debug
+      raise ArgumentError if check
+
+      # Native timeout handlers log @options[:user]. Only connection setup needs it.
+      @options = options.except(:user)
+      raise ArgumentError if Net::IMAP.debug
 
       connection = @mailbox.transport(options)
-      @mailbox.authenticate do |token|
+      @mailbox.authenticate do |token, channel|
+        # BaseEmailInbound routes every message via @channel after setup. The
+        # caller's object can have unsaved changes even when its ID matches.
+        @channel = channel
         super(connection.merge(auth_type: 'XOAUTH2', password: token))
       end
     end
