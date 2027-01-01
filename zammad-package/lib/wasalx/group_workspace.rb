@@ -706,6 +706,10 @@ module Wasalx
     def ensure_linked_ticket_destination!(ticket, source)
       connection_id = source.fetch('connection_id').to_s
       group_id = source.fetch('external_group_id').to_s
+      current_channel = ticket.respond_to?(:wasalx_channel) ? ticket.wasalx_channel.to_s.strip.presence : nil
+      if current_channel && !current_channel.casecmp?('WHATSAPP')
+        raise ActionController::BadRequest, __('This ticket belongs to another WhatsApp conversation.')
+      end
       current_connection_id = ticket.wasalx_connection_id.to_s.presence
       current_group_id = ticket.wasalx_group_id.to_s.presence
       return if current_connection_id.nil? && current_group_id.nil?
@@ -725,10 +729,7 @@ module Wasalx
         attributes.merge!(
           wasalx_connection_id: source.fetch('connection_id'), wasalx_group_id: source.fetch('external_group_id'),
           wasalx_group_name: source.fetch('group_name'), wasalx_provider: source.fetch('provider'),
-          wasalx_source_message_id: source.fetch('external_message_id'),
-          wasalx_channel: source['channel'] || 'WHATSAPP',
-          wasalx_conversation_id: source['conversation_id'] || source['external_group_id'],
-          wasalx_message_id: source['message_id'] || source['external_message_id']
+          wasalx_source_message_id: source.fetch('external_message_id')
         )
       end
       ticket.screen = 'edit'

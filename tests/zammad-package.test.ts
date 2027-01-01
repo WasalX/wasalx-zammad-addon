@@ -549,9 +549,31 @@ test('runtime hook mirrors Zammad after-commit/job/service conventions without p
   assert.match(concern, /internal != false/)
   assert.match(concern, /wasalx_provider_origin\?/)
   assert.match(concern, /Sent from WhatsApp device/)
-  assert.match(deliver, /channel: ticket\.wasalx_channel/)
-  assert.match(deliver, /conversation_id: ticket\.wasalx_conversation_id/)
-  assert.match(deliver, /message_id: ticket\.wasalx_message_id/)
+  assert.match(concern, /delete\('wasalx_handoff_identity'\)/)
+  assert.match(concern, /handoff_identity_snapshot\(ticket\)/)
+  assert.match(deliver, /HANDOFF_IDENTITY_KEY = 'wasalx_handoff_identity'/)
+  assert.match(deliver, /HANDOFF_STATE_LEGACY_ABSENT = 'legacy_absent'/)
+  assert.match(deliver, /ensure_handoff_identity_snapshot!/)
+  assert.match(deliver, /persisted_handoff_identity/)
+  assert.match(deliver, /channel: handoff\['channel'\]/)
+  assert.match(deliver, /conversation_id: handoff\['conversation_id'\]/)
+  assert.match(deliver, /message_id: handoff\['message_id'\]/)
+  const outboundPayload =
+    deliver.match(/def outbound_payload\(attachments\)[\s\S]*?\n  end/u)?.[0] ??
+    ''
+  assert.doesNotMatch(
+    outboundPayload,
+    /ticket\.wasalx_(channel|conversation_id|message_id)/u,
+  )
+  const panel = content(value, 'app/services/service/ticket/wasalx_panel.rb')
+  assert.match(panel, /def generic_handoff_ticket\?/u)
+  assert.match(panel, /def whatsapp_channel\?/u)
+  const portalConversations = content(
+    value,
+    'lib/wasalx/portal_conversations.rb',
+  )
+  assert.match(portalConversations, /WHATSAPP_CHANNEL_SQL/u)
+  assert.match(portalConversations, /def whatsapp_ticket\?\(ticket\)/u)
   assert.match(
     job,
     /retry_on Wasalx::Client::TemporaryRequestFailed, attempts: 4/,

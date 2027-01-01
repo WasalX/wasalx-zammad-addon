@@ -34,7 +34,8 @@ class PortalConversationsContract < Minitest::Test
     def wasalx_agent_outbound? = outbound == true
   end
   Ticket = Struct.new(:id, :number, :title, :created_at, :state, :group, :group_id, :owner, :owner_id, :customer, :wasalx_connection_id,
-    :wasalx_group_id, :wasalx_bot_conversation, :wasalx_bot_state, :wasalx_bot_keep_open, :wasalx_delivery_status, keyword_init: true)
+    :wasalx_group_id, :wasalx_channel, :wasalx_conversation_id, :wasalx_message_id,
+    :wasalx_bot_conversation, :wasalx_bot_state, :wasalx_bot_keep_open, :wasalx_delivery_status, keyword_init: true)
 
   class Workspace
     attr_reader :requests
@@ -249,6 +250,42 @@ class PortalConversationsContract < Minitest::Test
     tickets = { 1 => [ticket(1), at(4)], 2 => [ticket(2), at(3)], 3 => [ticket(3, wasalx_connection_id: CONNECTION, wasalx_group_id: '1@g.us'), at(2)],
       4 => [ticket(4, wasalx_connection_id: CONNECTION, wasalx_bot_state: 'HUMAN'), at(1)] }
     assert_equal %w[email other other private], list(tickets: tickets, emails: [1]).list[:items].map { |item| item[:kind] }
+  end
+
+  def test_generic_non_whatsapp_tickets_are_not_mislabeled_as_whatsapp_or_email
+    tickets = {
+      1 => [ticket(1), at(5)],
+      2 => [ticket(2, **direct, wasalx_channel: 'WHATSAPP', wasalx_conversation_id: 'private-chat'), at(4)],
+      3 => [ticket(3, wasalx_connection_id: CONNECTION, wasalx_group_id: '1@g.us', wasalx_channel: 'WHATSAPP', wasalx_conversation_id: '1@g.us'), at(3)],
+      4 => [ticket(4, wasalx_connection_id: CONNECTION, wasalx_channel: 'TELEGRAM', wasalx_conversation_id: 'tg-chat-1',
+                   wasalx_bot_state: 'BOT', wasalx_delivery_status: 'FAILED_TERMINAL'), at(2)],
+      5 => [ticket(5, wasalx_channel: 'WEBCHAT', wasalx_conversation_id: 'wc-1'), at(1)]
+    }
+    items = list(tickets: tickets, emails: [1, 4, 5]).list[:items]
+    assert_equal %w[email private other other other], items.map { |item| item[:kind] }
+    assert_equal [nil, CONNECTION, CONNECTION, nil, nil], items.map { |item| item[:connection_id] }
+    assert_equal [nil, 'Main line', 'Main line', nil, nil], items.map { |item| item[:connection_name] }
+    assert_equal [false, false, false, false, false], items.map { |item| item[:bot] }
+    assert_equal true, items[3][:delivery_failed]
+
+    generic_with_connection = tickets[4].first
+    dual_whatsapp = tickets[2].first
+    agent = Named.new('Agent')
+    articles = [Article.new(id: 1, internal: false, sender: agent, preferences: {}, outbound: true)]
+    context = { 'connection_id' => CONNECTION, 'connection_name' => 'Main line', 'service_window_expires_at' => '2026-12-02T10:00:00.000Z' }
+    with_client(context) do |calls|
+      detail = list.detail(generic_with_connection)
+      assert_equal [nil, nil, nil, false], detail.values_at(:window_expires_at, :connection_id, :connection_name, :bot)
+      assert_empty list.delivery_states(generic_with_connection, articles)
+      assert_empty calls, 'generic non-WhatsApp tickets must not call WhatsApp context or delivery endpoints'
+
+      whatsapp_detail = list.detail(dual_whatsapp)
+      assert_equal [CONNECTION, 'Main line'], whatsapp_detail.values_at(:connection_id, :connection_name)
+      assert_equal [['/internal/v1/zammad/tickets/2/context', 'zammad:context']], calls
+    end
+
+    assert_match(/wasalx_channel/, Wasalx::PortalConversations::WHATSAPP)
+    assert_match(/wasalx_channel/, Wasalx::PortalConversations::GENERIC_CHANNEL_SQL)
   end
 
   def test_unowned_and_closed_cases_do_not_claim_an_owner_or_a_waiting_customer

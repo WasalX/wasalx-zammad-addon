@@ -618,7 +618,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     count = [page_limit, 20].min
     visible = rows.first(count).select { |article| Ticket::ArticlePolicy.new(@actor, article).show? }
     deliveries = conversations.delivery_states(ticket, visible)
-    sources = if visible.any? && ticket.wasalx_connection_id.present? && ticket.wasalx_group_id.present?
+    sources = if visible.any? && whatsapp_ticket?(ticket) && ticket.wasalx_group_id.present?
                 group_workspace.ticket_sources(ticket_id: ticket.id.to_s, article_ids: visible.map { |article| article.id.to_s }, optional: true) { |current| visible = current }
               else
                 []
@@ -639,7 +639,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
   end
 
   def reply_allowed?(ticket)
-    return channel(ticket) == 'email' && Wasalx::PortalEmailSender.available?(ticket.group) unless ticket.wasalx_connection_id.present?
+    return channel(ticket) == 'email' && Wasalx::PortalEmailSender.available?(ticket.group) unless whatsapp_ticket?(ticket)
     direct = ticket.wasalx_bot_conversation.to_s == 'true' || ticket.wasalx_bot_state.present?
     !direct || ticket.wasalx_bot_state == 'HUMAN' ||
       (ticket.wasalx_bot_state == 'BOT' && ticket.wasalx_bot_keep_open == 'true')
@@ -674,8 +674,22 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     size
   end
 
+  def whatsapp_ticket?(ticket)
+    return false unless ticket.wasalx_connection_id.present?
+
+    value = ticket.respond_to?(:wasalx_channel) ? ticket.wasalx_channel.to_s.strip : ''
+    value.empty? || value.casecmp?('WHATSAPP')
+  end
+
+  def generic_channel_ticket?(ticket)
+    return false unless ticket.respond_to?(:wasalx_channel)
+
+    ticket.wasalx_channel.to_s.strip.present?
+  end
+
   def channel(ticket)
-    return 'whatsapp' if ticket.wasalx_connection_id.present?
+    return 'whatsapp' if whatsapp_ticket?(ticket)
+    return 'other' if generic_channel_ticket?(ticket)
     # Only the type: the first email can hold megabytes.
     type_id = Ticket::Article.where(ticket_id: ticket.id, internal: false).order(:id).pick(:type_id)
     type_id && Ticket::Article::Type.lookup(id: type_id)&.name == 'email' ? 'email' : 'other'
@@ -765,7 +779,7 @@ class Api::V1::WasalxPortalWorkspaceController < ApplicationController
     email_sender = Wasalx::PortalEmailSender.lock!(ticket.group) if !internal && channel(ticket) == 'email'
     ticket.association(:group).target = email_sender.group if email_sender
     attributes = { body: body, content_type: 'text/plain', internal: internal, sender: 'Agent',
-      type: internal ? 'note' : ticket.wasalx_connection_id.present? ? 'wasalx group message' : 'email' }.merge(ticket_uploads!)
+      type: internal ? 'note' : whatsapp_ticket?(ticket) ? 'wasalx group message' : 'email' }.merge(ticket_uploads!)
     attributes.merge!(email_reply_attributes(ticket)) if attributes[:type] == 'email'
     article = ArticleWriter.new(@actor).call(ticket, attributes)
     Wasalx::PortalEmailSender.assert_native_binding!(article, email_sender) if email_sender

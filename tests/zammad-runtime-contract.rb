@@ -1956,6 +1956,127 @@ class ZammadRuntimeContractTest < Minitest::Test
     assert_empty Wasalx::Client.calls
     assert_equal 'FAILED_TERMINAL', article.preferences.fetch('wasalx_delivery_state')
   end
+
+  def test_retry_reuses_persisted_handoff_identity_snapshot_after_ticket_relinking
+    article, ticket = register(FakeArticle.new)
+    ticket.wasalx_channel = 'WHATSAPP'
+    ticket.wasalx_conversation_id = 'conv-initial'
+    ticket.wasalx_message_id = 'msg-initial'
+    service = Service::Ticket::Article::Type::WasalxGroupMessage::Deliver
+
+    Wasalx::Client.error = Wasalx::Client::TemporaryRequestFailed.new('lost acceptance response')
+    assert_raises(Wasalx::Client::TemporaryRequestFailed) { service.execute(article_id: article.id) }
+    assert_equal(
+      {
+        'state' => 'present',
+        'channel' => 'WHATSAPP',
+        'conversation_id' => 'conv-initial',
+        'message_id' => 'msg-initial'
+      },
+      article.preferences.fetch('wasalx_handoff_identity')
+    )
+
+    # Simulate another linked message overwriting mutable generic ticket columns before retry.
+    ticket.wasalx_channel = 'TELEGRAM'
+    ticket.wasalx_conversation_id = 'conv-overwritten'
+    ticket.wasalx_message_id = 'msg-overwritten'
+
+    Wasalx::Client.error = nil
+    service.execute(article_id: article.id)
+
+    assert_equal 2, Wasalx::Client.calls.length
+    first_payload = Wasalx::Client.calls.first.fetch(:payload)
+    retry_payload = Wasalx::Client.calls.last.fetch(:payload)
+    assert_equal first_payload, retry_payload
+    assert_equal 'WHATSAPP', retry_payload.fetch(:channel)
+    assert_equal 'conv-initial', retry_payload.fetch(:conversation_id)
+    assert_equal 'msg-initial', retry_payload.fetch(:message_id)
+    assert_equal 'QUEUED', article.preferences.fetch('wasalx_delivery_state')
+  end
+
+  def test_legacy_retry_preserves_explicit_absence_state_even_after_later_generic_population
+    article, ticket = register(FakeArticle.new)
+    ticket.wasalx_channel = nil
+    ticket.wasalx_conversation_id = ''
+    ticket.wasalx_message_id = '   '
+    service = Service::Ticket::Article::Type::WasalxGroupMessage::Deliver
+
+    Wasalx::Client.error = Wasalx::Client::TemporaryRequestFailed.new('lost acceptance response')
+    assert_raises(Wasalx::Client::TemporaryRequestFailed) { service.execute(article_id: article.id) }
+    assert_equal({ 'state' => 'legacy_absent' }, article.preferences.fetch('wasalx_handoff_identity'))
+
+    first_payload = Wasalx::Client.calls.first.fetch(:payload)
+    refute first_payload.key?(:channel)
+    refute first_payload.key?(:conversation_id)
+    refute first_payload.key?(:message_id)
+
+    # A later linked message populates generic handoff columns on the ticket.
+    ticket.wasalx_channel = 'WHATSAPP'
+    ticket.wasalx_conversation_id = 'conv-populated-later'
+    ticket.wasalx_message_id = 'msg-populated-later'
+
+    Wasalx::Client.error = nil
+    service.execute(article_id: article.id)
+
+    assert_equal 2, Wasalx::Client.calls.length
+    retry_payload = Wasalx::Client.calls.last.fetch(:payload)
+    assert_equal first_payload, retry_payload
+    refute retry_payload.key?(:channel)
+    refute retry_payload.key?(:conversation_id)
+    refute retry_payload.key?(:message_id)
+  end
+
+  def test_preflight_strips_untrusted_handoff_identity_and_snapshots_trusted_ticket_state
+    noncommunicative, = register(FakeArticle.new(id: 12).tap do |value|
+      value.internal = true
+      value.preferences = {
+        'wasalx_handoff_identity' => { 'state' => 'present', 'channel' => 'SPOOFED', 'conversation_id' => 'bad' },
+        wasalx_handoff_identity: { 'state' => 'legacy_absent' }
+      }
+    end)
+    noncommunicative.send(:ticket_article_preflight_wasalx_outbound)
+    assert_empty noncommunicative.preferences
+
+    article, ticket = register(FakeArticle.new(id: 13))
+    ticket.wasalx_channel = 'WHATSAPP'
+    ticket.wasalx_conversation_id = 'conv-preflight'
+    ticket.wasalx_message_id = 'msg-preflight'
+    article.preferences = {
+      'wasalx_handoff_identity' => { 'state' => 'present', 'channel' => 'SPOOFED', 'conversation_id' => 'bad' },
+      wasalx_handoff_identity: { 'state' => 'legacy_absent' }
+    }
+    assert article.send(:ticket_article_preflight_wasalx_outbound)
+    refute article.preferences.key?(:wasalx_handoff_identity)
+    assert_equal(
+      {
+        'state' => 'present',
+        'channel' => 'WHATSAPP',
+        'conversation_id' => 'conv-preflight',
+        'message_id' => 'msg-preflight'
+      },
+      article.preferences.fetch('wasalx_handoff_identity')
+    )
+
+    # Even if ticket columns change after commit and before the first HTTP attempt, delivery uses the snapshot.
+    ticket.wasalx_channel = 'TELEGRAM'
+    ticket.wasalx_conversation_id = 'conv-changed'
+    ticket.wasalx_message_id = 'msg-changed'
+    Wasalx::Client.reset_test_state!
+    Service::Ticket::Article::Type::WasalxGroupMessage::Deliver.execute(article_id: article.id)
+    payload = Wasalx::Client.calls.first.fetch(:payload)
+    assert_equal 'WHATSAPP', payload.fetch(:channel)
+    assert_equal 'conv-preflight', payload.fetch(:conversation_id)
+    assert_equal 'msg-preflight', payload.fetch(:message_id)
+
+    # Corrupted persisted snapshot fails closed permanently without calling WasalX.
+    corrupt, = register(FakeArticle.new(id: 14))
+    corrupt.preferences['wasalx_handoff_identity'] = { 'state' => 'corrupted' }
+    Wasalx::Client.reset_test_state!
+    assert_raises(Wasalx::Client::PermanentRequestFailed) do
+      Service::Ticket::Article::Type::WasalxGroupMessage::Deliver.execute(article_id: corrupt.id)
+    end
+    assert_empty Wasalx::Client.calls
+  end
 end
 
 # These tests execute the package-owned service against the existing in-process
