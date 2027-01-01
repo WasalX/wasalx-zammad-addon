@@ -638,6 +638,9 @@ module Wasalx
         wasalx_group_name: source.fetch('group_name'), wasalx_provider: source.fetch('provider'),
         wasalx_source_message_id: source.fetch('external_message_id'),
         wasalx_latest_external_message_id: source.fetch('external_message_id'),
+        wasalx_channel: source['channel'] || 'WHATSAPP',
+        wasalx_conversation_id: source['conversation_id'] || source['external_group_id'],
+        wasalx_message_id: source['message_id'] || source['external_message_id'],
         created_by_id: @actor.id, updated_by_id: @actor.id
       )
       ticket.screen = 'create_middle'
@@ -703,6 +706,10 @@ module Wasalx
     def ensure_linked_ticket_destination!(ticket, source)
       connection_id = source.fetch('connection_id').to_s
       group_id = source.fetch('external_group_id').to_s
+      current_channel = ticket.respond_to?(:wasalx_channel) ? ticket.wasalx_channel.to_s.strip.presence : nil
+      if current_channel && !current_channel.casecmp?('WHATSAPP')
+        raise ActionController::BadRequest, __('This ticket belongs to another WhatsApp conversation.')
+      end
       current_connection_id = ticket.wasalx_connection_id.to_s.presence
       current_group_id = ticket.wasalx_group_id.to_s.presence
       return if current_connection_id.nil? && current_group_id.nil?
@@ -713,7 +720,10 @@ module Wasalx
 
     def bind_linked_ticket_destination!(ticket, source)
       attributes = {
-        wasalx_latest_external_message_id: source.fetch('external_message_id'), updated_by_id: @actor.id
+        wasalx_latest_external_message_id: source.fetch('external_message_id'), updated_by_id: @actor.id,
+        wasalx_channel: source['channel'] || 'WHATSAPP',
+        wasalx_conversation_id: source['conversation_id'] || source['external_group_id'],
+        wasalx_message_id: source['message_id'] || source['external_message_id']
       }
       if ticket.wasalx_connection_id.to_s.presence.nil? && ticket.wasalx_group_id.to_s.presence.nil?
         attributes.merge!(
@@ -731,7 +741,12 @@ module Wasalx
         ticket_id: ticket.id, content_type: 'text/plain', body: source['message_text'].presence || group_message_media_label(source),
         internal: false, sender: Ticket::Article::Sender.find_by!(name: 'Customer'),
         type: Ticket::Article::Type.find_by!(name: 'wasalx group message'),
-        preferences: { wasalx_origin: 'provider', wasalx_external_message_id: source.fetch('external_message_id') },
+        preferences: {
+          wasalx_origin: 'provider', wasalx_external_message_id: source.fetch('external_message_id'),
+          wasalx_channel: source['channel'] || 'WHATSAPP',
+          wasalx_conversation_id: source['conversation_id'] || source['external_group_id'],
+          wasalx_message_id: source['message_id'] || source['external_message_id']
+        },
         wasalx_operation_key: operation_key, origin_by_id: customer.id,
         created_by_id: @actor.id, updated_by_id: @actor.id
       )

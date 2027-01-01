@@ -13,11 +13,44 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   DELIVERY_STATES = %w[
     QUEUED SENDING SENT DELIVERED READ FAILED_RETRYABLE FAILED_TERMINAL OUTCOME_UNKNOWN
   ].freeze
+  HANDOFF_IDENTITY_KEY = 'wasalx_handoff_identity'.freeze
+  HANDOFF_STATE_PRESENT = 'present'.freeze
+  HANDOFF_STATE_LEGACY_ABSENT = 'legacy_absent'.freeze
 
   attr_reader :article, :ticket
 
   def self.execute(**arguments)
     new(**arguments).execute
+  end
+
+  def self.handoff_identity_snapshot(ticket)
+    channel = optional_ticket_attribute(ticket, :wasalx_channel)
+    conversation_id = optional_ticket_attribute(ticket, :wasalx_conversation_id)
+    message_id = optional_ticket_attribute(ticket, :wasalx_message_id)
+
+    if channel.nil? && conversation_id.nil? && message_id.nil?
+      { 'state' => HANDOFF_STATE_LEGACY_ABSENT }
+    else
+      {
+        'state' => HANDOFF_STATE_PRESENT,
+        'channel' => channel,
+        'conversation_id' => conversation_id,
+        'message_id' => message_id
+      }.compact
+    end
+  end
+
+  def self.optional_ticket_attribute(ticket, name)
+    return nil unless ticket.respond_to?(name)
+
+    normalized_handoff_text(ticket.public_send(name))
+  end
+
+  def self.normalized_handoff_text(value)
+    return nil if value.nil?
+
+    text = value.to_s.strip
+    text.empty? ? nil : text
   end
 
   def initialize(article_id:)
@@ -95,6 +128,7 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   end
 
   def begin_delivery!
+    ensure_handoff_identity_snapshot!
     preferences['delivery_retry'] = delivery_attempts + 1
     preferences['delivery_status'] = 'pending'
     preferences['delivery_status_date'] = Time.zone.now
@@ -153,11 +187,23 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   end
 
   def outbound_payload(attachments)
+    handoff = persisted_handoff_identity || fail_permanently!('WasalX handoff identity snapshot is missing')
+    generic = if handoff['state'] == HANDOFF_STATE_PRESENT
+                {
+                  channel: handoff['channel'],
+                  conversation_id: handoff['conversation_id'],
+                  message_id: handoff['message_id']
+                }
+              else
+                {}
+              end
+
     {
       native_reply_intent_id: preferences['wasalx_native_reply_intent_id'],
       tenant_id: environment_uuid('WASALX_TENANT_ID'),
       connection_id: ticket.wasalx_connection_id,
       group_id: ticket.wasalx_group_id,
+      **generic,
       ticket_id: ticket.id,
       article_id: article.id,
       body: outbound_body,
@@ -168,6 +214,50 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
       agent: agent_identity,
       attachments: attachments
     }.compact
+  end
+
+  def ensure_handoff_identity_snapshot!
+    existing = persisted_handoff_identity
+    return existing if existing
+
+    snapshot = self.class.handoff_identity_snapshot(ticket)
+    preferences.delete(HANDOFF_IDENTITY_KEY.to_sym)
+    preferences[HANDOFF_IDENTITY_KEY] = snapshot
+    snapshot
+  end
+
+  def persisted_handoff_identity
+    raw = if preferences.key?(HANDOFF_IDENTITY_KEY)
+            preferences[HANDOFF_IDENTITY_KEY]
+          elsif preferences.key?(HANDOFF_IDENTITY_KEY.to_sym)
+            preferences[HANDOFF_IDENTITY_KEY.to_sym]
+          end
+    return nil if raw.nil?
+
+    fail_permanently!('WasalX handoff identity snapshot is invalid') unless raw.is_a?(Hash)
+
+    normalized = raw.each_with_object({}) { |(key, value), result| result[key.to_s] = value }
+    case normalized['state']
+    when HANDOFF_STATE_LEGACY_ABSENT
+      has_generic = %w[channel conversation_id message_id].any? do |key|
+        !self.class.normalized_handoff_text(normalized[key]).nil?
+      end
+      fail_permanently!('WasalX handoff identity snapshot is invalid') if has_generic
+
+      { 'state' => HANDOFF_STATE_LEGACY_ABSENT }
+    when HANDOFF_STATE_PRESENT
+      snapshot = {
+        'state' => HANDOFF_STATE_PRESENT,
+        'channel' => self.class.normalized_handoff_text(normalized['channel']),
+        'conversation_id' => self.class.normalized_handoff_text(normalized['conversation_id']),
+        'message_id' => self.class.normalized_handoff_text(normalized['message_id'])
+      }.compact
+      fail_permanently!('WasalX handoff identity snapshot is invalid') if snapshot.keys == ['state']
+
+      snapshot
+    else
+      fail_permanently!('WasalX handoff identity snapshot is invalid')
+    end
   end
 
   def reply_to_article_id

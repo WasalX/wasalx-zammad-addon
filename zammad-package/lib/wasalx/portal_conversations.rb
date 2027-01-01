@@ -19,7 +19,10 @@ module Wasalx
     FILTERS = %w[view unassigned kind closed team_id connection_id tag query cursor limit].freeze
     OPEN_TYPES = ['new', 'open', 'pending reminder', 'pending action'].freeze
     STAMP = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z\z/
-    WHATSAPP = "COALESCE(tickets.wasalx_connection_id, '') <> ''".freeze
+    WHATSAPP_CHANNEL = 'WHATSAPP'.freeze
+    WHATSAPP_CHANNEL_SQL = "(COALESCE(BTRIM(tickets.wasalx_channel), '') = '' OR UPPER(BTRIM(tickets.wasalx_channel)) = 'WHATSAPP')".freeze
+    WHATSAPP = "(COALESCE(tickets.wasalx_connection_id, '') <> '' AND #{WHATSAPP_CHANNEL_SQL})".freeze
+    GENERIC_CHANNEL_SQL = "(COALESCE(BTRIM(tickets.wasalx_channel), '') <> '')".freeze
     DIRECT = "(COALESCE(tickets.wasalx_bot_conversation, '') = 'true' OR COALESCE(tickets.wasalx_bot_state, '') <> '')".freeze
     GROUP_REFERENCE = "(COALESCE(tickets.wasalx_connection_id, '') || ' ' || COALESCE(tickets.wasalx_group_id, ''))".freeze
     LAST_AT = 'COALESCE(last_message.created_at, tickets.created_at)'.freeze
@@ -50,10 +53,11 @@ module Wasalx
 
     # Additional SHOW fields. The control API owns the WhatsApp reply window.
     def detail(ticket)
-      context = whatsapp_context(ticket)
+      whatsapp = whatsapp_ticket?(ticket)
+      context = whatsapp ? whatsapp_context(ticket) : {}
       { waiting_since: closed?(ticket) ? nil : waiting([ticket.id]).dig(ticket.id, :since), window_expires_at: context['service_window_expires_at'],
-        connection_id: ticket.wasalx_connection_id.presence, connection_name: context['connection_name'],
-        bot: bot?(ticket), tags: tags([ticket.id]).fetch(ticket.id, []),
+        connection_id: whatsapp ? ticket.wasalx_connection_id.presence : nil, connection_name: context['connection_name'],
+        bot: whatsapp && bot?(ticket), tags: tags([ticket.id]).fetch(ticket.id, []),
         customer_phone: ticket.customer&.mobile.presence || ticket.customer&.phone.presence,
         customer_email: ticket.customer&.email.presence }
     end
@@ -61,7 +65,7 @@ module Wasalx
     # Current state per staff or bot message. The control API owns the state after it
     # accepts a message; before that only the native article knows.
     def delivery_states(ticket, articles)
-      return {} unless ticket.wasalx_connection_id.present?
+      return {} unless whatsapp_ticket?(ticket)
       sent = articles.select { |article| !article.internal && article.sender&.name == 'Agent' }
       return {} if sent.empty?
       known = begin
@@ -214,7 +218,7 @@ module Wasalx
       scope = scope.where("NOT (#{WHATSAPP} AND NOT #{DIRECT} AND #{GROUP_REFERENCE} IN (?))", @covered) if @covered.any? && query.nil?
       case @input['kind']
       when 'private' then scope = scope.where(WHATSAPP).where(DIRECT)
-      when 'email' then scope = scope.where("NOT (#{WHATSAPP})").where("(#{first_type_sql}) = ?", article_type_id('email'))
+      when 'email' then scope = scope.where("NOT (#{WHATSAPP})").where("NOT (#{GENERIC_CHANNEL_SQL})").where("(#{first_type_sql}) = ?", article_type_id('email'))
       end
       scope = scope.where(owner_id: [nil, 1]) if @input['unassigned'] == true
       scope = scope.where(group_id: @input['team_id'].to_i) if @input['team_id']
@@ -321,20 +325,30 @@ module Wasalx
     end
 
     def ticket_item(ticket, last, wait, labels, email)
-      whatsapp = ticket.wasalx_connection_id.present?
-      direct = ticket.wasalx_bot_conversation.to_s == 'true' || ticket.wasalx_bot_state.present?
+      whatsapp = whatsapp_ticket?(ticket)
+      generic = generic_channel_ticket?(ticket)
+      direct = whatsapp && (ticket.wasalx_bot_conversation.to_s == 'true' || ticket.wasalx_bot_state.present?)
       closed = closed?(ticket)
       owned = ticket.owner_id.present? && ticket.owner_id != 1
-      failed = whatsapp ? ticket.wasalx_delivery_status.to_s == 'FAILED_TERMINAL' : last&.fetch(:failed) == true
-      { kind: whatsapp ? (direct ? 'private' : 'other') : (email ? 'email' : 'other'),
+      failed = whatsapp || generic ? ticket.wasalx_delivery_status.to_s == 'FAILED_TERMINAL' : last&.fetch(:failed) == true
+      kind = if whatsapp
+               direct ? 'private' : 'other'
+             elsif generic
+               'other'
+             else
+               email ? 'email' : 'other'
+             end
+      { kind: kind,
         id: ticket.id.to_s, ticket_number: ticket.number, title: ticket.title, name: ticket.customer&.fullname.presence || ticket.title,
         preview: last&.fetch(:preview), last_sender: last&.fetch(:sender),
         last_at: (last ? last[:at] : ticket.created_at).utc.iso8601(6),
         waiting_since: closed ? nil : wait&.fetch(:since), unread: closed ? 0 : wait&.fetch(:count) || 0,
         state: ticket.state.name, closed: closed, team: ticket.group.name, team_id: ticket.group_id.to_s,
         owner: owned ? ticket.owner&.fullname : nil, owner_id: owned ? ticket.owner_id.to_s : nil, mine: ticket.owner_id == @actor.id,
-        bot: !closed && bot?(ticket), tags: labels, connection_id: ticket.wasalx_connection_id.presence,
-        connection_name: @connections[ticket.wasalx_connection_id.to_s], delivery_failed: failed }
+        bot: !closed && whatsapp && bot?(ticket), tags: labels,
+        connection_id: whatsapp ? ticket.wasalx_connection_id.presence : nil,
+        connection_name: whatsapp ? @connections[ticket.wasalx_connection_id.to_s] : nil,
+        delivery_failed: failed }
     end
 
     def group_item(group, teams)
@@ -404,8 +418,26 @@ module Wasalx
       Ticket::Article.where(id: first, type_id: article_type_id('email')).pluck(:ticket_id)
     end
 
+    def ticket_channel(ticket)
+      return nil unless ticket.respond_to?(:wasalx_channel)
+
+      value = ticket.wasalx_channel.to_s.strip
+      value.empty? ? nil : value.upcase
+    end
+
+    def whatsapp_ticket?(ticket)
+      return false unless ticket.wasalx_connection_id.present?
+
+      channel = ticket_channel(ticket)
+      channel.nil? || channel == WHATSAPP_CHANNEL
+    end
+
+    def generic_channel_ticket?(ticket)
+      ticket_channel(ticket).present?
+    end
+
     def whatsapp_context(ticket)
-      return {} unless ticket.wasalx_connection_id.present?
+      return {} unless whatsapp_ticket?(ticket)
       value = Client.get("/internal/v1/zammad/tickets/#{Integer(ticket.id)}/context", scope: 'zammad:context')
       value['connection_id'] == ticket.wasalx_connection_id.to_s ? value : {}
     rescue Client::RequestFailed

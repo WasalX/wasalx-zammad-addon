@@ -33,6 +33,8 @@ module Ticket::Article::EnqueueCommunicateWasalxJob
     (preferences || {}).delete('wasalx_native_reply_intent_id')
     (preferences || {}).delete(:wasalx_imported)
     (preferences || {}).delete('wasalx_imported')
+    (preferences || {}).delete(:wasalx_handoff_identity)
+    (preferences || {}).delete('wasalx_handoff_identity')
     return true unless wasalx_agent_outbound?
 
     if Setting.get('import_mode')
@@ -65,6 +67,9 @@ module Ticket::Article::EnqueueCommunicateWasalxJob
         self.preferences ||= {}
         preferences['wasalx_native_reply_intent_id'] = operation_id
       end
+      self.preferences ||= {}
+      preferences[Service::Ticket::Article::Type::WasalxGroupMessage::Deliver::HANDOFF_IDENTITY_KEY] =
+        Service::Ticket::Article::Type::WasalxGroupMessage::Deliver.handoff_identity_snapshot(ticket)
     end
     true
   rescue Wasalx::Client::RequestFailed, KeyError, TypeError, ArgumentError, NoMethodError

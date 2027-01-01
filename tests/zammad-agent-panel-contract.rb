@@ -247,6 +247,7 @@ end
 
 class Ticket
   attr_accessor :id, :number, :title, :group_id, :customer_id, :wasalx_connection_id,
+                :wasalx_channel, :wasalx_conversation_id, :wasalx_message_id,
                 :wasalx_group_id, :wasalx_group_name, :wasalx_provider,
                 :wasalx_source_message_id, :wasalx_latest_external_message_id,
                 :created_by_id, :updated_by_id, :screen, :wasalx_bot_conversation, :wasalx_bot_state
@@ -592,7 +593,8 @@ FakeTicket = Struct.new(
   :id, :number, :wasalx_reference, :wasalx_group_id, :wasalx_group_name,
   :wasalx_connection_id, :wasalx_provider, :wasalx_correlation_status,
   :wasalx_rule_version, :wasalx_delivery_status, :wasalx_bot_state, :wasalx_source_message_id,
-  :wasalx_latest_external_message_id, :updated_by_id, :articles, :screen, :group_id, :title,
+  :wasalx_latest_external_message_id, :wasalx_channel, :wasalx_conversation_id, :wasalx_message_id,
+  :updated_by_id, :articles, :screen, :group_id, :title,
   :wasalx_client_route_status, :customer_id, :wasalx_bot_conversation,
   keyword_init: true
 ) do
@@ -2455,6 +2457,95 @@ class ZammadAgentPanelContractTest < Minitest::Test
       current_user: FakeUser.new(%w[admin])
     ).execute
     assert_nil panel[:portal_url]
+  end
+
+  def test_panel_handles_generic_non_whatsapp_tickets_without_mislabeling_or_whatsapp_lookups
+    # Generic non-WhatsApp ticket without wasalx_group_id or wasalx_connection_id.
+    Ticket.record.wasalx_connection_id = nil
+    Ticket.record.wasalx_group_id = nil
+    Ticket.record.wasalx_group_name = nil
+    Ticket.record.wasalx_provider = 'META'
+    Ticket.record.wasalx_bot_conversation = 'true'
+    Ticket.record.wasalx_channel = 'TELEGRAM'
+    Ticket.record.wasalx_conversation_id = 'tg-chat-42'
+    Ticket.record.wasalx_message_id = 'tg-msg-9'
+
+    panel = Service::Ticket::WasalxPanel.new(
+      ticket: Ticket.record,
+      current_user: FakeUser.new(%w[ticket.agent])
+    ).execute
+
+    assert_empty Wasalx::Client.get_calls
+    assert_equal 'TELEGRAM', panel.dig(:ticket, :channel)
+    assert_equal 'tg-chat-42', panel.dig(:ticket, :conversation_id)
+    assert_equal 'tg-msg-9', panel.dig(:ticket, :message_id)
+    assert_equal 'tg-chat-42', panel.dig(:group, :id)
+    assert_equal 'TELEGRAM conversation', panel.dig(:group, :name)
+    assert_equal 'channel:telegram', panel.dig(:connection, :id)
+    assert_nil panel.dig(:connection, :provider)
+    assert_equal false, panel.dig(:connection, :available)
+    assert_equal 'UNAVAILABLE', panel.dig(:connection, :state)
+    assert_equal false, panel[:read_signal_available]
+    assert_empty panel[:message_contexts]
+
+    # Generic non-WhatsApp ticket WITH legacy connection/group columns is still not treated as WhatsApp.
+    Ticket.record.wasalx_connection_id = '12000000-0000-4000-8000-000000000001'
+    Ticket.record.wasalx_group_id = 'tg-chat-42'
+    with_connection = Service::Ticket::WasalxPanel.new(
+      ticket: Ticket.record,
+      current_user: FakeUser.new(%w[ticket.agent])
+    ).execute
+
+    assert_empty Wasalx::Client.get_calls
+    assert_equal '12000000-0000-4000-8000-000000000001', with_connection.dig(:connection, :id)
+    assert_nil with_connection.dig(:connection, :provider)
+    assert_equal 'TELEGRAM conversation', with_connection.dig(:group, :name)
+    assert_equal false, with_connection[:read_signal_available]
+
+    # Dual-written WhatsApp ticket keeps full WhatsApp panel behavior and exposes generic fields.
+    Ticket.record = ticket
+    Ticket.record.wasalx_channel = 'WHATSAPP'
+    Ticket.record.wasalx_conversation_id = Ticket.record.wasalx_group_id
+    Ticket.record.wasalx_message_id = 'wamid-1'
+    whatsapp = Service::Ticket::WasalxPanel.new(
+      ticket: Ticket.record,
+      current_user: FakeUser.new(%w[ticket.agent])
+    ).execute
+
+    assert_equal 2, Wasalx::Client.get_calls.length
+    assert_equal 'WORKING', whatsapp.dig(:connection, :state)
+    assert_equal 'WHATSAPP', whatsapp.dig(:ticket, :channel)
+    assert_equal Ticket.record.wasalx_group_id, whatsapp.dig(:ticket, :conversation_id)
+    assert_equal 'wamid-1', whatsapp.dig(:ticket, :message_id)
+
+    # Incomplete or malformed generic metadata without legacy WhatsApp group metadata fails closed.
+    Ticket.record.wasalx_connection_id = nil
+    Ticket.record.wasalx_group_id = nil
+    Ticket.record.wasalx_channel = 'TELEGRAM'
+    Ticket.record.wasalx_conversation_id = nil
+    assert_raises(ActiveRecord::RecordNotFound) do
+      Service::Ticket::WasalxPanel.new(
+        ticket: Ticket.record,
+        current_user: FakeUser.new(%w[ticket.agent])
+      ).execute
+    end
+  end
+
+  def test_portal_workspace_channel_keeps_whatsapp_generic_and_email_distinct
+    controller = Api::V1::WasalxPortalWorkspaceController.new
+    legacy_whatsapp = Ticket.new(id: 1, wasalx_connection_id: '12000000-0000-4000-8000-000000000001')
+    dual_whatsapp = Ticket.new(id: 2, wasalx_connection_id: '12000000-0000-4000-8000-000000000001',
+                               wasalx_channel: 'WHATSAPP', wasalx_conversation_id: '1@g.us')
+    generic_with_conn = Ticket.new(id: 3, wasalx_connection_id: '12000000-0000-4000-8000-000000000001',
+                                   wasalx_channel: 'TELEGRAM', wasalx_conversation_id: 'tg-1')
+    generic_without_conn = Ticket.new(id: 4, wasalx_channel: 'WEBCHAT', wasalx_conversation_id: 'wc-1')
+
+    assert_equal 'whatsapp', controller.send(:channel, legacy_whatsapp)
+    assert_equal 'whatsapp', controller.send(:channel, dual_whatsapp)
+    assert_equal 'other', controller.send(:channel, generic_with_conn)
+    assert_equal 'other', controller.send(:channel, generic_without_conn)
+    assert_equal false, controller.send(:reply_allowed?, generic_with_conn)
+    assert_equal false, controller.send(:reply_allowed?, generic_without_conn)
   end
 
   def test_service_catalog_preserves_calendar_business_hours_and_holidays

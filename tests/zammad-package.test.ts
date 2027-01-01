@@ -364,6 +364,8 @@ test('Zammad package is installable and contains the thin runtime hook', async (
     'config/initializers/wasalx.rb',
     'config/routes/wasalx.rb',
     'db/addon/wasalx/202608090001_create_wasalx_channel.rb',
+    'db/addon/wasalx/202612300001_add_generic_handoff_attributes.rb',
+    'db/addon/wasalx/202612300002_materialize_generic_handoff_attributes.rb',
     'db/addon/wasalx/202608090002_add_wasalx_routing_attributes.rb',
     'db/addon/wasalx/202608150004_add_client_routing_attributes.rb',
     'db/addon/wasalx/202608200005_add_group_workspace_operation_key.rb',
@@ -547,6 +549,31 @@ test('runtime hook mirrors Zammad after-commit/job/service conventions without p
   assert.match(concern, /internal != false/)
   assert.match(concern, /wasalx_provider_origin\?/)
   assert.match(concern, /Sent from WhatsApp device/)
+  assert.match(concern, /delete\('wasalx_handoff_identity'\)/)
+  assert.match(concern, /handoff_identity_snapshot\(ticket\)/)
+  assert.match(deliver, /HANDOFF_IDENTITY_KEY = 'wasalx_handoff_identity'/)
+  assert.match(deliver, /HANDOFF_STATE_LEGACY_ABSENT = 'legacy_absent'/)
+  assert.match(deliver, /ensure_handoff_identity_snapshot!/)
+  assert.match(deliver, /persisted_handoff_identity/)
+  assert.match(deliver, /channel: handoff\['channel'\]/)
+  assert.match(deliver, /conversation_id: handoff\['conversation_id'\]/)
+  assert.match(deliver, /message_id: handoff\['message_id'\]/)
+  const outboundPayload =
+    deliver.match(/def outbound_payload\(attachments\)[\s\S]*?\n  end/u)?.[0] ??
+    ''
+  assert.doesNotMatch(
+    outboundPayload,
+    /ticket\.wasalx_(channel|conversation_id|message_id)/u,
+  )
+  const panel = content(value, 'app/services/service/ticket/wasalx_panel.rb')
+  assert.match(panel, /def generic_handoff_ticket\?/u)
+  assert.match(panel, /def whatsapp_channel\?/u)
+  const portalConversations = content(
+    value,
+    'lib/wasalx/portal_conversations.rb',
+  )
+  assert.match(portalConversations, /WHATSAPP_CHANNEL_SQL/u)
+  assert.match(portalConversations, /def whatsapp_ticket\?\(ticket\)/u)
   assert.match(
     job,
     /retry_on Wasalx::Client::TemporaryRequestFailed, attempts: 4/,
@@ -1207,6 +1234,18 @@ test('migrations create the channel contract and upgrade-safe routing metadata',
     value,
     'db/addon/wasalx/202608230006_schedule_group_workspace_upload_cleanup.rb',
   )
+  const genericHandoffMigration = content(
+    value,
+    'db/addon/wasalx/202612300001_add_generic_handoff_attributes.rb',
+  )
+  const genericHandoffMaterialization = content(
+    value,
+    'db/addon/wasalx/202612300002_materialize_generic_handoff_attributes.rb',
+  )
+  assert.match(genericHandoffMigration, /wasalx_channel/u)
+  assert.match(genericHandoffMigration, /wasalx_conversation_id/u)
+  assert.match(genericHandoffMigration, /wasalx_message_id/u)
+  assert.match(genericHandoffMaterialization, /Ticket\.column_names/u)
   const modernDesktopMigration = content(
     value,
     'db/addon/wasalx/202608240008_enable_wasalx_modern_desktop_ui.rb',

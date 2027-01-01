@@ -23,6 +23,8 @@ class Service::Ticket::WasalxPanel < Service::Base
   EMAIL_ROUTING_STATES = %w[PENDING APPLIED FAILED_TERMINAL].freeze
   EMAIL_ROUTING_ACK_STATES = %w[PENDING SUCCEEDED FAILED_TERMINAL].freeze
   PROVIDERS = %w[WAHA META].freeze
+  WHATSAPP_CHANNEL = 'WHATSAPP'.freeze
+  CHANNEL_PATTERN = /\A[A-Z][A-Z0-9_]{0,63}\z/
   MAX_TEXT_LENGTH = 255
 
   def initialize(ticket:, current_user:)
@@ -32,9 +34,15 @@ class Service::Ticket::WasalxPanel < Service::Base
 
   def execute
     email_routing = email_routing_context
-    raise ActiveRecord::RecordNotFound, 'WasalX ticket metadata is missing' if !group_ticket? && email_routing.nil?
+    raise ActiveRecord::RecordNotFound, 'WasalX ticket metadata is missing' if !group_ticket? && !generic_handoff_ticket? && email_routing.nil?
 
-    context = group_ticket? ? control_context : email_control_context(email_routing)
+    context = if group_ticket?
+                control_context
+              elsif generic_handoff_ticket?
+                unavailable_control_context
+              else
+                email_control_context(email_routing)
+              end
     message_contexts = group_ticket? ? group_message_contexts : { items: [], truncated: false }
     {
       ticket: {
@@ -43,15 +51,18 @@ class Service::Ticket::WasalxPanel < Service::Base
         reference:          optional_text(ticket.wasalx_reference),
         correlation_status: context[:correlation_state] || local_enum(ticket.wasalx_correlation_status, CORRELATION_STATES),
         rule_version:       optional_text(ticket.wasalx_rule_version),
-        bot_state:          context[:bot_state] || local_enum(ticket.wasalx_bot_state, BOT_STATES)
+        bot_state:          context[:bot_state] || local_enum(ticket.wasalx_bot_state, BOT_STATES),
+        channel:            generic_channel,
+        conversation_id:    generic_conversation_id,
+        message_id:         generic_message_id
       },
       group: {
-        id:   group_ticket? ? safe_text(ticket.wasalx_group_id) : 'email-routing',
-        name: group_ticket? ? optional_text(context[:group_name]) || optional_text(ticket.wasalx_group_name) || 'Managed WhatsApp group' : 'Email routing'
+        id:   panel_group_id,
+        name: panel_group_name(context)
       },
       connection: {
-        id:                     group_ticket? ? safe_text(ticket.wasalx_connection_id) : 'email-routing',
-        provider:               context[:provider] || local_enum(ticket.wasalx_provider, PROVIDERS),
+        id:                     panel_connection_id,
+        provider:               group_ticket? ? (context[:provider] || local_enum(ticket.wasalx_provider, PROVIDERS)) : nil,
         state:                  context[:connection_state],
         binding_state:          context[:binding_state],
         available:              context[:available],
@@ -75,7 +86,7 @@ class Service::Ticket::WasalxPanel < Service::Base
       # UTC instant from WasalX; nil means unknown and must never block sending.
       service_window_expires_at: context[:service_window_expires_at],
       can_retry: retry_permission?,
-      read_signal_available: WasalxDirectTicketReadJob.direct?(ticket)
+      read_signal_available: group_ticket? && WasalxDirectTicketReadJob.direct?(ticket)
     }
   end
 
@@ -83,9 +94,79 @@ class Service::Ticket::WasalxPanel < Service::Base
 
   attr_reader :ticket, :current_user
 
+  def raw_channel
+    return nil unless ticket.respond_to?(:wasalx_channel)
+
+    optional_text(ticket.wasalx_channel)
+  end
+
+  def generic_channel
+    value = raw_channel
+    return nil if value.nil? || !CHANNEL_PATTERN.match?(value)
+
+    value
+  end
+
+  def generic_conversation_id
+    return nil unless ticket.respond_to?(:wasalx_conversation_id)
+
+    optional_text(ticket.wasalx_conversation_id)
+  end
+
+  def generic_message_id
+    return nil unless ticket.respond_to?(:wasalx_message_id)
+
+    optional_text(ticket.wasalx_message_id)
+  end
+
+  def whatsapp_channel?
+    raw_channel.nil? || generic_channel == WHATSAPP_CHANNEL
+  end
+
   def group_ticket?
+    return false unless whatsapp_channel?
+
     required = [ticket.wasalx_connection_id, ticket.wasalx_group_id]
     required.all? { |value| !value.nil? && !value.to_s.strip.empty? }
+  end
+
+  def generic_handoff_ticket?
+    !generic_channel.nil? && !generic_conversation_id.nil?
+  end
+
+  def panel_group_id
+    return safe_text(ticket.wasalx_group_id) if group_ticket?
+    return safe_text(generic_conversation_id) if generic_handoff_ticket?
+
+    'email-routing'
+  end
+
+  def panel_group_name(context)
+    if group_ticket?
+      optional_text(context[:group_name]) || optional_text(ticket.wasalx_group_name) || 'Managed WhatsApp group'
+    elsif generic_handoff_ticket?
+      optional_text(ticket.wasalx_group_name) ||
+        (whatsapp_channel? ? 'Managed WhatsApp conversation' : "#{generic_channel} conversation")
+    else
+      'Email routing'
+    end
+  end
+
+  def panel_connection_id
+    return safe_text(ticket.wasalx_connection_id) if group_ticket?
+    return optional_text(ticket.wasalx_connection_id) || "channel:#{generic_channel.downcase}" if generic_handoff_ticket?
+
+    'email-routing'
+  end
+
+  def unavailable_control_context
+    {
+      available: false, provider: nil, connection_state: 'UNAVAILABLE', binding_state: 'UNKNOWN',
+      correlation_state: nil, bot_state: nil, group_name: nil, delivery_state: nil, delivery_id: nil,
+      zammad_article_id: nil, delivery_retry_allowed: false,
+      delivery_retry_requires_confirmation: false, last_heartbeat_at: nil,
+      last_provider_event_at: nil, delivery_updated_at: nil, service_window_expires_at: nil
+    }
   end
 
   # Newest first and without bodies: this runs on every sidebar refresh.
@@ -154,13 +235,7 @@ class Service::Ticket::WasalxPanel < Service::Base
       service_window_expires_at: optional_timestamp(response['service_window_expires_at'])
     }
   rescue Wasalx::Client::RequestFailed, KeyError, NoMethodError, TypeError, ArgumentError
-    {
-      available: false, provider: nil, connection_state: 'UNAVAILABLE', binding_state: 'UNKNOWN',
-      correlation_state: nil, bot_state: nil, group_name: nil, delivery_state: nil, delivery_id: nil,
-      zammad_article_id: nil, delivery_retry_allowed: false,
-      delivery_retry_requires_confirmation: false, last_heartbeat_at: nil,
-      last_provider_event_at: nil, delivery_updated_at: nil, service_window_expires_at: nil
-    }
+    unavailable_control_context
   end
 
   def group_message_contexts
