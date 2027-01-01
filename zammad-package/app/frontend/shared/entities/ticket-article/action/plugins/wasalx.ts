@@ -10,6 +10,7 @@ import type {
 import { EnumTicketArticleSenderName } from '#shared/graphql/types.ts'
 import { getAcceptableFileTypesString } from '#shared/utils/files.ts'
 
+import { directTextEligible } from '../wasalxReplyEligibility.ts'
 import { observeWasalxValidationRemoval } from '../../../../form/validation/rules/wasalx-require-one.ts'
 
 import {
@@ -24,6 +25,7 @@ import type {
 } from './types.ts'
 
 const ARTICLE_TYPE = 'wasalx group message'
+const textReplyLabel = __('Reply with text')
 
 // This is the deliberately conservative intersection of the media types and
 // sizes accepted by WasalX's scanner and both provider adapters. Agents get a
@@ -105,7 +107,16 @@ export const wasalxComposerKind = (ticket: TicketById) => {
       return
     if (channel !== 'WHATSAPP') {
       if (direct || keepOpen === 'true') return
-      return 'message'
+      if (
+        directTextEligible(ticket, {
+          connection_id: connection.toLowerCase(),
+          channel,
+          conversation_id: conversation,
+          group_id: group ?? undefined,
+        })
+      )
+        return 'message'
+      return
     }
   }
 
@@ -155,6 +166,12 @@ const detachWasalxReplyPreviewFromComposer: ComposerHook = (
   if (body) detachWasalxReplyPreview(body)
 }
 
+const clearRetainedQuote: ComposerHook = (_ticket, target, legacyForm) => {
+  const form = isComposerForm(target) ? target : legacyForm
+  const quote = form?.getNodeByName('inReplyTo')
+  if (quote?.value) void quote.input(null, false)
+}
+
 const canReplyTo = (article: TicketArticle) =>
   article.type?.name === ARTICLE_TYPE &&
   article.internal === false &&
@@ -173,7 +190,7 @@ const actionPlugin: TicketArticleActionPlugin = {
     const action: TicketArticleAction = {
       apps: ['mobile', 'desktop'],
       ...(kind === 'message'
-        ? { label: __('Reply') }
+        ? { label: textReplyLabel }
         : { label: __('Reply on WhatsApp') }),
       name: ARTICLE_TYPE,
       icon: 'reply',
@@ -187,7 +204,11 @@ const actionPlugin: TicketArticleActionPlugin = {
           return
         // Neutral routes have no provider quote or comment-visibility contract.
         if (kind === 'message') {
-          openReplyForm({ articleType: ARTICLE_TYPE, internal: false })
+          openReplyForm({
+            articleType: ARTICLE_TYPE,
+            internal: false,
+            inReplyTo: null,
+          })
           return
         }
         openReplyForm({
@@ -222,8 +243,10 @@ const actionPlugin: TicketArticleActionPlugin = {
         {
           ...common,
           label: __('Message'),
-          buttonLabel: __('Add message'),
+          buttonLabel: textReplyLabel,
           icon: 'message',
+          onSelected: clearRetainedQuote,
+          onOpened: clearRetainedQuote,
           fields: {
             body: { required: true, validation: 'length:1,4096' },
           },

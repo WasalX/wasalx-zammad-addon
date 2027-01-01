@@ -223,6 +223,14 @@ class Api::V1::WasalxController < ApplicationController
     render json: {}, status: :accepted
   end
 
+  def reply_eligibility
+    ensure_group_agent!
+    ticket = Ticket.find(positive_identifier!(params[:ticket_id], 'ticket'))
+    authorize!(ticket, :agent_update_access?)
+    response.headers['Cache-Control'] = 'private, no-store'
+    render json: Wasalx::ReplyPreview.new(actor: current_user).direct_text_eligibility(ticket)
+  end
+
   def reply_preview
     ensure_group_agent!
     ticket = Ticket.find(positive_identifier!(params[:ticket_id], 'ticket'))

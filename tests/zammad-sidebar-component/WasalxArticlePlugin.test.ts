@@ -4,7 +4,10 @@ import { sourceText } from './sources.ts'
 import { createNode, type FormKitNode } from '@formkit/core'
 import * as defaultRules from '@formkit/rules'
 import { createValidationPlugin } from '@formkit/validation'
-import { describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { computed } from 'vue'
+import { flushPromises } from '@vue/test-utils'
+import { session } from './stubs/session.ts'
 
 import { i18n } from './stubs/i18n.ts'
 
@@ -13,6 +16,8 @@ const { default: plugin } = await import(pluginModule)
 
 const ticket = (attributes: Record<string, unknown>) =>
   ({
+    internalId: 42,
+    policy: { agentReadAccess: true, update: true },
     objectAttributeValues: Object.entries(attributes).map(([name, value]) => ({
       attribute: { name },
       value,
@@ -35,21 +40,67 @@ const customerMessage = {
 }
 
 describe('WasalX neutral text replies', () => {
+  const decision = {
+    ticket_id: 42,
+    connection_id: wasalx_connection_id,
+    direct_text_reply: true,
+    channel: 'WEB_CHAT',
+    conversation_id: 'chat-1',
+  }
+  const serve = (reply: unknown, status = 200) => {
+    const request = vi.fn(async () => Response.json(reply, { status }))
+    vi.stubGlobal('fetch', request)
+    return request
+  }
+  afterEach(() => {
+    session.userId = 'agent-1'
+    vi.unstubAllGlobals()
+  })
+
+  test('includes the text reply action in the installed Arabic catalogue', () => {
+    const catalog = sourceText(
+      `${process.cwd()}/../../zammad-package/i18n/wasalx.ar.po`,
+    )
+    expect(catalog).toContain('msgid "Reply with text"\nmsgstr "الرد بنص"')
+  })
+
   test.each([
     handoff,
     { ...handoff, wasalx_group_id: '  ', wasalx_message_id: 'رسالة' },
     { ...handoff, wasalx_group_id: 'chat-1', wasalx_channel: 'SMS' },
   ])(
     'uses the native agent-only text composer for handoff %#',
-    (attributes) => {
+    async (attributes) => {
       const current = ticket(attributes)
-      const type = plugin.addTypes(current)
+      const request = serve({
+        ...decision,
+        channel: attributes.wasalx_channel,
+        group_id:
+          ('wasalx_group_id' in attributes &&
+            attributes.wasalx_group_id.trim()) ||
+          undefined,
+      })
+      const types = computed(() => plugin.addTypes(current))
+      const available = computed(() =>
+        plugin.addActions(current, customerMessage),
+      )
+      expect(types.value).toEqual([])
+      expect(available.value).toEqual([])
+      await flushPromises()
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        '/api/v1/wasalx/tickets/42/reply-eligibility',
+        expect.objectContaining({
+          credentials: 'same-origin',
+          cache: 'no-store',
+        }),
+      )
+      const type = types.value
       expect(type).toHaveLength(1)
       expect(type[0]).toMatchObject({
         apps: ['mobile', 'desktop'],
         value: 'wasalx group message',
         label: 'Message',
-        buttonLabel: 'Add message',
+        buttonLabel: 'Reply with text',
         icon: 'message',
         internal: false,
         contentType: 'text/plain',
@@ -61,15 +112,26 @@ describe('WasalX neutral text replies', () => {
       expect(type[0].fields).toEqual({
         body: { required: true, validation: 'length:1,4096' },
       })
-      const actions = plugin.addActions(current, customerMessage)
+      const quote = createNode({ name: 'inReplyTo', value: 'previous-email' })
+      try {
+        type[0].onSelected(current, {
+          getNodeByName: (name: string) =>
+            name === 'inReplyTo' ? quote : undefined,
+        })
+        expect(quote.value).toBeNull()
+      } finally {
+        quote.destroy()
+      }
+      const actions = available.value
       expect(actions).toHaveLength(1)
-      expect(actions[0].label).toBe('Reply')
+      expect(actions[0].label).toBe('Reply with text')
       expect(actions[0].view).toEqual({ agent: ['change'] })
       const openReplyForm = vi.fn()
       actions[0].perform(current, customerMessage, { openReplyForm })
       expect(openReplyForm).toHaveBeenCalledExactlyOnceWith({
         articleType: 'wasalx group message',
         internal: false,
+        inReplyTo: null,
       })
     },
   )
@@ -93,9 +155,11 @@ describe('WasalX neutral text replies', () => {
     { wasalx_bot_conversation: true },
     { wasalx_bot_state: 'HUMAN' },
   ])('refuses partial, malformed or mixed handoff %#', (override) => {
+    const request = serve(decision)
     const current = ticket({ ...handoff, ...override })
     expect(plugin.addTypes(current)).toEqual([])
     expect(plugin.addActions(current, customerMessage)).toEqual([])
+    expect(request).not.toHaveBeenCalled()
   })
 
   test.each([
@@ -109,8 +173,66 @@ describe('WasalX neutral text replies', () => {
     ).toEqual([])
   })
 
-  test('does not open a stale reply action after the ticket or article changes', () => {
+  test.each([
+    { direct_text_reply: false },
+    { direct_text_reply: 'true' },
+    { direct_text_reply: undefined, available: true },
+    { ticket_id: 43 },
+    { channel: 'OTHER' },
+    { conversation_id: 'other' },
+    { group_id: 'chat-1' },
+    { connection_id: 'other' },
+  ])(
+    'denies missing, ambiguous or mismatched server evidence %#',
+    async (override) => {
+      const current = ticket(handoff)
+      serve({ ...decision, ...override })
+      expect(plugin.addTypes(current)).toEqual([])
+      await flushPromises()
+      expect(plugin.addTypes(current)).toEqual([])
+      expect(plugin.addActions(current, customerMessage)).toEqual([])
+    },
+  )
+
+  test('refuses a failed response and makes no request for a read-only agent', async () => {
     const current = ticket(handoff)
+    const request = serve(decision, 403)
+    expect(
+      plugin.addTypes({
+        ...(current as object),
+        policy: { agentReadAccess: true, update: false },
+      }),
+    ).toEqual([])
+    expect(request).not.toHaveBeenCalled()
+    expect(plugin.addTypes(current)).toEqual([])
+    await flushPromises()
+    expect(plugin.addTypes(current)).toEqual([])
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  test('rechecks expired eligibility before opening a retained action', async () => {
+    const current = ticket(handoff)
+    const request = serve(decision)
+    const types = computed(() => plugin.addTypes(current))
+    expect(types.value).toEqual([])
+    await flushPromises()
+    expect(types.value).toHaveLength(1)
+    const action = plugin.addActions(current, customerMessage)[0]
+    request.mockResolvedValueOnce(Response.json({ direct_text_reply: false }))
+    const openReplyForm = vi.fn()
+    await vi.advanceTimersByTimeAsync(15_000)
+    action.perform(current, customerMessage, { openReplyForm })
+    await flushPromises()
+    expect(types.value).toEqual([])
+    expect(openReplyForm).not.toHaveBeenCalled()
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  test('does not open a stale reply action after the ticket, article or agent changes', async () => {
+    const current = ticket(handoff)
+    serve(decision)
+    expect(plugin.addTypes(current)).toEqual([])
+    await flushPromises()
     const action = plugin.addActions(current, customerMessage)[0]
     const openReplyForm = vi.fn()
     action.perform(ticket(base), customerMessage, { openReplyForm })
@@ -119,6 +241,8 @@ describe('WasalX neutral text replies', () => {
       { ...customerMessage, internal: true },
       { openReplyForm },
     )
+    session.userId = 'agent-2'
+    action.perform(current, customerMessage, { openReplyForm })
     expect(openReplyForm).not.toHaveBeenCalled()
   })
 

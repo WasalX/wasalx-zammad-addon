@@ -16,6 +16,7 @@ Zammad::Application.routes.draw do
   get '/api/v1/wasalx/tickets/:ticket_id/templates', to: 'api/v1/wasalx#ticket_templates'
   post '/api/v1/wasalx/tickets/:ticket_id/templates', to: 'api/v1/wasalx#ticket_templates'
   post '/api/v1/wasalx/tickets/:ticket_id/read-signal', to: 'api/v1/wasalx#read_signal'
+  get '/api/v1/wasalx/tickets/:ticket_id/reply-eligibility', to: 'api/v1/wasalx#reply_eligibility'
   post '/api/v1/wasalx/tickets/:ticket_id/reply-preview', to: 'api/v1/wasalx#reply_preview'
   post '/api/v1/wasalx/tickets/:ticket_id/native-intents/:operation_id/reconcile-absent',
        to: 'api/v1/wasalx#reconcile_direct_native_intent'
