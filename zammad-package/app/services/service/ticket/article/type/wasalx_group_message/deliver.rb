@@ -29,7 +29,9 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
   def self.handoff_identity_snapshot(ticket)
     generic = HANDOFF_FIELDS.to_h { |key| [key, optional_ticket_attribute(ticket, "wasalx_#{key}")] }.compact
     state = generic.empty? ? HANDOFF_STATE_LEGACY_ABSENT : HANDOFF_STATE_PRESENT
-    ticket_binding(ticket).merge('state' => state).merge(generic)
+    snapshot = ticket_binding(ticket).merge('state' => state).merge(generic)
+    snapshot['native_group_id'] = ticket.group_id if neutral?(snapshot)
+    snapshot
   end
 
   def self.ticket_binding(ticket, connection: ticket.wasalx_connection_id, group: ticket.wasalx_group_id)
@@ -38,9 +40,13 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
     { 'ticket_id' => ticket.id, 'connection_id' => connection.dup, 'group_id' => normalized_handoff_text(group) }
   end
 
-  # Preflight and delivery must address the same route. A message ID is context
-  # for the outbound POST only, never a substitute for the conversation.
-  def self.outbound_destination(handoff)
+  def self.neutral?(handoff)
+    ![nil, 'WHATSAPP', 'EMAIL'].include?(handoff['channel'])
+  end
+
+  # The platform checks neutral direct-text eligibility against the exact
+  # source message and native group on both admission and delivery.
+  def self.outbound_destination(handoff, for_delivery: false)
     group = handoff['group_id']
     case handoff['state']
     when HANDOFF_STATE_LEGACY_ABSENT
@@ -54,8 +60,37 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
       raise ArgumentError, 'Invalid WasalX handoff state'
     end
 
-    { connection_id: handoff.fetch('connection_id'), group_id: group, ticket_id: handoff.fetch('ticket_id'),
-      channel: handoff['channel'], conversation_id: handoff['conversation_id'] }.compact
+    destination = { connection_id: handoff.fetch('connection_id'), group_id: group, ticket_id: handoff.fetch('ticket_id'),
+                    channel: handoff['channel'], conversation_id: handoff['conversation_id'] }.compact
+    if neutral?(handoff)
+      native_group = handoff['native_group_id']
+      raise ArgumentError, 'Missing neutral source' unless handoff['message_id'] && native_group.is_a?(Integer) && native_group.positive?
+
+      destination[:native_group_id] = native_group
+    elsif !for_delivery
+      return destination
+    end
+
+    destination.merge(message_id: handoff['message_id']).compact
+  end
+
+  def self.outbound_actor(article, ticket, handoff, attachments: nil)
+    user = article.created_by
+    raise ArgumentError, 'Agent identity is missing' unless user
+    unless neutral?(handoff)
+      return { user_id: article.created_by_id, group_ids: user.group_ids_access('read'), group_admin: user.permissions?('admin') }
+    end
+
+    raise ArgumentError, 'Agent identity changed' unless user.id == article.created_by_id
+    unless article.content_type == 'text/plain' &&
+           !article.body.to_s.strip.empty? && article.in_reply_to.to_s.empty? &&
+           (attachments || Array(article.attachments)).empty? &&
+           (!article.respond_to?(:inline_attachments) || Array(article.inline_attachments).empty?) &&
+           !(article.preferences || {})['wasalx_native_reply_intent_id']
+      raise ArgumentError, 'Only direct text replies are supported'
+    end
+
+    Service::Ticket::WasalxReplyContext.neutral_actor(user: user, ticket: ticket)
   end
 
   def self.whatsapp_chat?(handoff)
@@ -102,7 +137,7 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
             '/internal/v1/zammad/outbound',
             outbound_payload(attachments, survey).merge(survey),
             scope: 'zammad:outbound',
-            actor: agent_actor
+            actor: agent_actor(attachments)
           )
           record_acceptance!(response)
         rescue Wasalx::Client::TemporaryRequestFailed => e
@@ -204,12 +239,11 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
 
   def outbound_payload(attachments, survey)
     handoff = preferences.fetch(HANDOFF_IDENTITY_KEY)
-    destination = self.class.outbound_destination(handoff)
+    destination = self.class.outbound_destination(handoff, for_delivery: true)
     {
       native_reply_intent_id: preferences['wasalx_native_reply_intent_id'],
       tenant_id: environment_uuid('WASALX_TENANT_ID'),
       **destination,
-      message_id: handoff['message_id'],
       article_id: article.id,
       body: outbound_body,
       content_type: 'text/plain',
@@ -255,6 +289,10 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
     end
     snapshot = binding.merge('state' => handoff['state']).merge(generic)
     fail_permanently!('Invalid survey destination') if verified_survey && !self.class.whatsapp_chat?(snapshot)
+    if self.class.neutral?(snapshot)
+      fail_permanently!('WasalX native group changed') unless handoff['native_group_id'] == ticket.group_id
+      snapshot['native_group_id'] = ticket.group_id
+    end
     self.class.outbound_destination(snapshot)
     bind_legacy_survey_author! if verified_survey && saved.empty?
     # A legacy WhatsApp group/chat remains authoritative across later message
@@ -295,15 +333,8 @@ class Service::Ticket::Article::Type::WasalxGroupMessage::Deliver < Service::Bas
     Service::Ticket::WasalxReplyContext.named_agent(id: article.created_by_id, name: article.from)
   end
 
-  def agent_actor
-    user = article.created_by
-    fail_permanently!('Agent identity is missing') if user.nil?
-
-    {
-      user_id: article.created_by_id,
-      group_ids: user.group_ids_access('read'),
-      group_admin: user.permissions?('admin')
-    }
+  def agent_actor(attachments)
+    self.class.outbound_actor(article, ticket, preferences.fetch(HANDOFF_IDENTITY_KEY), attachments: attachments)
   rescue NoMethodError, TypeError, ArgumentError
     fail_permanently!('Agent authorization context is invalid')
   end

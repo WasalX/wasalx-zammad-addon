@@ -59,13 +59,17 @@ module Ticket::Article::EnqueueCommunicateWasalxJob
       handoff = delivery.handoff_identity_snapshot(ticket)
       native_group_id = ticket.group_id
       destination = delivery.outbound_destination(handoff)
+      neutral = delivery.neutral?(handoff)
+      actor = delivery.outbound_actor(self, ticket, handoff)
       query = URI.encode_www_form(destination)
       available = Wasalx::Client.get(
-        "/internal/v1/zammad/outbound/preflight?#{query}", scope: 'zammad:outbound',
-        actor: { user_id: created_by_id, group_ids: user.group_ids_access('read'), group_admin: user.permissions?('admin') }
+        "/internal/v1/zammad/outbound/preflight?#{query}", scope: 'zammad:outbound', actor: actor
       )
       unless available.is_a?(Hash) && available['available'] == true && [true, false].include?(available['keep_open'])
         raise ArgumentError, 'WasalX reply unavailable'
+      end
+      if neutral && (available['direct_text_reply'] != true || available['keep_open'])
+        raise ArgumentError, 'Direct text reply unavailable'
       end
       unless delivery.handoff_identity_snapshot(ticket) == handoff && ticket.group_id == native_group_id
         raise ArgumentError, 'WasalX destination changed'

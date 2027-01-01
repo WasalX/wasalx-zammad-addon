@@ -66,7 +66,9 @@ Use [release categories](.github/release.yml) to organize changelog labels. The 
 
 ## Native reply compatibility
 
-The article callback checks the locked ticket destination before accepting a reply. Neutral routes carry both `channel` and `conversation_id`. A nonblank `group_id` must match the conversation. Legacy WhatsApp replies still require their group or direct chat ID. The preflight endpoint must return `available: true` and a boolean `keep_open`.
+The article callback checks the locked ticket destination before accepting a reply. Neutral routes carry `channel`, `conversation_id`, `message_id` and `native_group_id` from the ticket. A nonblank `group_id` must match the conversation. Legacy WhatsApp replies still require their group or direct chat ID. The preflight endpoint must return `available: true` and a boolean `keep_open`.
+
+Neutral direct replies require `direct_text_reply: true` and `keep_open: false` from the platform. Older platforms without this proof cannot admit them. Only plain text without media or quotes is eligible. On preflight and delivery the add-on verifies current agent update access and signs only the native ticket group without admin privileges. Moving the ticket to another group blocks delivery even when the agent can update both groups.
 
 Queued replies preserve the original message context. A changed ticket, connection, group or neutral conversation prevents delivery. Older queued agent replies without a saved ticket, connection and chat binding fail terminally without contacting WasalX. A WhatsApp survey can use independent proof from its rating record. Invalidated surveys settle only against their original reservation. Check the recipient and delivery history before composing a new reply. Already accepted replies retain their delivery receipt.
 
