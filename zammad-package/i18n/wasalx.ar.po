@@ -273,6 +273,9 @@ msgstr "جارٍ التسجيل…"
 msgid "Removing…"
 msgstr "جارٍ الإزالة…"
 
+msgid "Reply with text"
+msgstr "الرد بنص"
+
 msgid "Reply on WhatsApp"
 msgstr "الرد عبر واتساب"
 

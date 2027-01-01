@@ -58,7 +58,13 @@ end
 module Service
   class Base; end
 
-  module Ticket; end
+  module Ticket
+    module Article
+      module Type
+        module WasalxGroupMessage; end
+      end
+    end
+  end
 end
 
 class ApplicationController
@@ -714,6 +720,7 @@ load File.join(ROOT, 'zammad-package/app/models/taskbar/enqueue_wasalx_direct_ti
 Taskbar.include(Taskbar::EnqueueWasalxDirectTicketReadJob)
 load File.join(ROOT, 'zammad-package/app/services/service/ticket/wasalx_panel.rb')
 load File.join(ROOT, 'zammad-package/app/services/service/ticket/wasalx_reply_context.rb')
+load File.join(ROOT, 'zammad-package/app/services/service/ticket/article/type/wasalx_group_message/deliver.rb')
 class TicketPolicy
   def initialize(actor, ticket); @actor, @ticket = actor, ticket; end
   def agent_read_access?; permitted?(:agent_read_access?); end
@@ -762,6 +769,7 @@ load File.join(ROOT, 'zammad-package/app/controllers/api/v1/wasalx_portal_worksp
 load File.join(ROOT, 'zammad-package/db/addon/wasalx/202608240008_enable_wasalx_modern_desktop_ui.rb')
 load File.join(ROOT, 'zammad-package/db/addon/wasalx/202610050016_sync_wasalx_reply_preview_translations.rb')
 load File.join(ROOT, 'zammad-package/db/addon/wasalx/202610180007_sync_wasalx_attachment_translation.rb')
+load File.join(ROOT, 'zammad-package/db/addon/wasalx/202701010523_sync_wasalx_text_reply_translation.rb')
 load File.join(ROOT, 'zammad-package/db/addon/wasalx/202612270001_sync_wasalx_attachment_body_translation.rb')
 
 module Validations
@@ -1113,6 +1121,101 @@ class ZammadAgentPanelContractTest < Minitest::Test
     Struct.new(:id, :ticket_id, :message_id, :internal, :type_id, :sender_id, keyword_init: true).new(
       **{ id: 8, ticket_id: 42, message_id: nil, internal: false, type_id: 10, sender_id: 2 }.merge(overrides)
     )
+  end
+
+  def test_text_reply_translation_sync_preserves_actor
+    Translation.synced_locales = []
+    UserInfo.with_user_id(17) do
+      SyncWasalxTextReplyTranslation.up
+      assert_equal 17, UserInfo.current_user_id
+    end
+    assert_equal ['ar'], Translation.synced_locales
+  end
+
+  def eligibility_controller
+    controller = reply_preview_controller(channel: 'forged', connection_id: 'wrong', direct_text_reply: true,
+                                          message_id: 'forged', native_group_id: 9)
+    controller.current_user = FakeUser.new(%w[ticket.agent admin], 77, [4, 9])
+    headers = Struct.new(:headers).new({})
+    controller.define_singleton_method(:response) { headers }
+    Ticket.record.update!(wasalx_group_id: nil, wasalx_channel: 'WEB_CHAT', wasalx_conversation_id: 'chat&1',
+                          wasalx_message_id: 'source&1', wasalx_bot_state: nil)
+    controller
+  end
+
+  def test_reply_eligibility_binds_the_current_actor_and_ticket
+    controller = eligibility_controller
+    lookup = lambda do |path, scope:, actor:|
+      assert_equal 'zammad:outbound', scope
+      assert_equal({ user_id: 77, group_ids: [4], group_admin: false }, actor)
+      uri = URI.parse(path)
+      assert_equal '/internal/v1/zammad/outbound/preflight', uri.path
+      assert_equal({ 'ticket_id' => '42', 'connection_id' => Ticket.record.wasalx_connection_id,
+                     'channel' => 'WEB_CHAT', 'conversation_id' => 'chat&1', 'message_id' => 'source&1',
+                     'native_group_id' => '4' }, URI.decode_www_form(uri.query).to_h)
+      { 'available' => true, 'keep_open' => false, 'direct_text_reply' => true, 'other' => 'ignored' }
+    end
+    Wasalx::Client.stub(:get, lookup) { controller.reply_eligibility }
+    assert_equal [Ticket.record, :agent_update_access?], controller.authorization
+    assert_equal 'private, no-store', controller.response.headers['Cache-Control']
+    assert_equal({ ticket_id: 42, connection_id: Ticket.record.wasalx_connection_id, channel: 'WEB_CHAT',
+                   conversation_id: 'chat&1', message_id: 'source&1', native_group_id: 4,
+                   direct_text_reply: true }, controller.rendered)
+    assert_empty Wasalx::Client.post_calls
+  end
+
+  def test_reply_eligibility_denies_missing_or_ambiguous_proof
+    controller = eligibility_controller
+    allowed = { 'available' => true, 'keep_open' => false, 'direct_text_reply' => true }
+    [allowed.except('direct_text_reply'), allowed.merge('direct_text_reply' => 'true'),
+     allowed.merge('available' => false), allowed.merge('keep_open' => true),
+     Wasalx::Client::TemporaryRequestFailed.new('unavailable')].each do |response|
+      Wasalx::Client.get_results = [response]
+      controller.reply_eligibility
+      assert_equal({ direct_text_reply: false }, controller.rendered)
+    end
+    assert_empty Wasalx::Client.post_calls
+  end
+
+  def test_reply_eligibility_does_not_normalize_partial_or_malformed_identifiers
+    [{ wasalx_channel: 'EMAIL' }, { wasalx_channel: 'bad' }, { wasalx_conversation_id: nil },
+     { wasalx_conversation_id: ' padded' }, { wasalx_conversation_id: "a\u202eb" },
+     { wasalx_message_id: nil }, { wasalx_message_id: '  ' }, { group_id: nil }, { group_id: '4' },
+     { wasalx_message_id: 'x' * 513 }, { wasalx_message_id: 7 }, { wasalx_bot_state: 'BOT' }].each do |attributes|
+      controller = eligibility_controller
+      Ticket.record.update!(attributes)
+      controller.reply_eligibility
+      assert_equal({ direct_text_reply: false }, controller.rendered)
+    end
+    assert_empty Wasalx::Client.get_calls
+  end
+
+  def test_reply_eligibility_denies_a_reassigned_group_during_preflight
+    controller = eligibility_controller
+    lookup = lambda do |*|
+      Ticket.record.group_id = 9
+      { 'available' => true, 'keep_open' => false, 'direct_text_reply' => true }
+    end
+    Wasalx::Client.stub(:get, lookup) { controller.reply_eligibility }
+    assert_equal({ direct_text_reply: false }, controller.rendered)
+  end
+
+  def test_reply_eligibility_denies_mixed_destinations_and_unauthorized_actors_before_preflight
+    controller = eligibility_controller
+    Ticket.record.wasalx_group_id = 'other'
+    controller.reply_eligibility
+    assert_equal({ direct_text_reply: false }, controller.rendered)
+    controller = eligibility_controller
+    controller.current_user.denied_policies = [:agent_update_access?]
+    controller.reply_eligibility
+    assert_equal({ direct_text_reply: false }, controller.rendered)
+    controller = eligibility_controller
+    controller.deny_authorization = true
+    assert_raises(Exceptions::Forbidden) { controller.reply_eligibility }
+    controller = eligibility_controller
+    controller.current_user = FakeUser.new([], 88, [])
+    assert_raises(Exceptions::Forbidden) { controller.reply_eligibility }
+    assert_empty Wasalx::Client.get_calls
   end
 
   def test_internal_rating_preview_forwards_the_original_close_timestamp

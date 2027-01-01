@@ -21,6 +21,10 @@ Rules for the UI this package adds inside Zammad: the ticket sidebar, ticket ope
 - Meet WCAG 2.2 AA in light and dark themes: an accessible name, keyboard access and a visible focus ring on every control, and 44 px targets on coarse pointers.
 - Stop motion under `prefers-reduced-motion`.
 
+## Reply composer
+
+Use Zammad’s **Message** label and the package’s **Reply with text** action for direct text handoffs. Show the action only after the ticket’s `reply-eligibility` endpoint confirms `direct_text_reply: true` for the exact destination, source message and current ticket group. The platform must authorize the destination again at send time. Ticket identifiers cannot establish public or private comment visibility. Keep attachments, quoted replies, outgoing previews and template recovery on the WhatsApp path. Leave email and notes to Zammad.
+
 ## Verify
 
 Cover changed behavior in the [component tests](tests/zammad-sidebar-component/), then check the changed screen in a real browser in English and Arabic (RTL).

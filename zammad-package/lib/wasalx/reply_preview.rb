@@ -12,6 +12,31 @@ module Wasalx
       Wasalx::MembershipAccess.check!(@actor)
     end
 
+    # Return only a display hint for this actor and exact server-side destination.
+    # Sending still requires fresh authorization inside the article transaction.
+    def direct_text_eligibility(ticket)
+      denied = { direct_text_reply: false }
+      delivery = Service::Ticket::Article::Type::WasalxGroupMessage::Deliver
+      handoff = delivery.handoff_identity_snapshot(ticket)
+      return denied unless handoff['native_group_id'] && delivery.neutral?(handoff)
+      return denied if ticket.wasalx_bot_conversation.to_s.downcase == 'true' || !ticket.wasalx_bot_state.to_s.empty?
+      return denied if ticket.respond_to?(:wasalx_bot_keep_open) && ticket.wasalx_bot_keep_open == 'true'
+
+      destination = delivery.outbound_destination(handoff)
+      destination[:connection_id] = uuid!(destination[:connection_id], 'connection')
+      actor = Service::Ticket::WasalxReplyContext.neutral_actor(user: @actor, ticket: ticket)
+      result = Wasalx::Client.get(
+        "/internal/v1/zammad/outbound/preflight?#{URI.encode_www_form(destination)}",
+        scope: 'zammad:outbound', actor: actor
+      )
+      return denied unless result.is_a?(Hash) && result['available'] == true && result['keep_open'] == false &&
+                           result['direct_text_reply'] == true && delivery.handoff_identity_snapshot(ticket) == handoff
+
+      destination.merge(direct_text_reply: true)
+    rescue ArgumentError, ActionController::BadRequest, Wasalx::Client::RequestFailed
+      { direct_text_reply: false }
+    end
+
     def call(**input)
     ticket = Ticket.find(positive_identifier!(input[:ticket_id], 'ticket'))
     raise Exceptions::Forbidden, __('Not authorized') unless TicketPolicy.new(@actor, ticket).agent_update_access?

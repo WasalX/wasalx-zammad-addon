@@ -91,8 +91,12 @@ export default defineConfig({
   ],
   resolve: {
     // Package source lives outside this workspace; use its real pinned FormKit dependencies.
-    dedupe: ['@formkit/rules', '@formkit/core'],
+    dedupe: ['@formkit/rules', '@formkit/core', 'vue'],
     alias: [
+      {
+        find: '#shared/stores/session.ts',
+        replacement: local('./stubs/session.ts'),
+      },
       { find: '#shared/i18n/index.ts', replacement: local('./stubs/i18n.ts') },
       {
         find: '#desktop/pages/ticket/components/TicketSidebar/TicketSidebarContent.vue',
@@ -133,6 +137,12 @@ export default defineConfig({
       {
         find: '#shared/composables/useForceDesktop.ts',
         replacement: local('./stubs/useForceDesktop.ts'),
+      },
+      {
+        find: '#shared/entities/ticket-article/action/plugins/wasalx.ts',
+        replacement: local(
+          '../../zammad-package/app/frontend/shared/entities/ticket-article/action/plugins/wasalx.ts',
+        ),
       },
       {
         find: '#shared/entities/ticket-article/action/wasalxReplyPreview.ts',

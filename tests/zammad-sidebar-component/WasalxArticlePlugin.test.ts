@@ -4,7 +4,10 @@ import { sourceText } from './sources.ts'
 import { createNode, type FormKitNode } from '@formkit/core'
 import * as defaultRules from '@formkit/rules'
 import { createValidationPlugin } from '@formkit/validation'
-import { describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { computed } from 'vue'
+import { flushPromises } from '@vue/test-utils'
+import { session } from './stubs/session.ts'
 
 import { i18n } from './stubs/i18n.ts'
 
@@ -13,13 +16,345 @@ const { default: plugin } = await import(pluginModule)
 
 const ticket = (attributes: Record<string, unknown>) =>
   ({
+    internalId: 42,
+    group: { id: 'gid://zammad/Group/4' },
+    policy: { agentReadAccess: true, update: true },
     objectAttributeValues: Object.entries(attributes).map(([name, value]) => ({
       attribute: { name },
       value,
     })),
   }) as never
 
-const base = { wasalx_connection_id: 'connection-1', wasalx_group_id: 'chat-1' }
+const wasalx_connection_id = '21000000-0000-4000-8000-000000000001'
+const base = { wasalx_connection_id, wasalx_group_id: 'chat-1' }
+const handoff = {
+  wasalx_connection_id,
+  wasalx_channel: 'WEB_CHAT',
+  wasalx_conversation_id: 'chat-1',
+  wasalx_message_id: 'source-1',
+}
+const customerMessage = {
+  type: { name: 'wasalx group message' },
+  sender: { name: 'Customer' },
+  internal: false,
+  internalId: 8,
+  messageId: 'native-message',
+}
+
+describe('WasalX neutral text replies', () => {
+  const decision = {
+    ticket_id: 42,
+    connection_id: wasalx_connection_id,
+    direct_text_reply: true,
+    channel: 'WEB_CHAT',
+    conversation_id: 'chat-1',
+    message_id: 'source-1',
+    native_group_id: 4,
+  }
+  const serve = (reply: unknown, status = 200) => {
+    const request = vi.fn(async () => Response.json(reply, { status }))
+    vi.stubGlobal('fetch', request)
+    return request
+  }
+  afterEach(() => {
+    session.userId = 'agent-1'
+    vi.unstubAllGlobals()
+  })
+
+  test('includes the text reply action in the installed Arabic catalogue', () => {
+    const catalog = sourceText(
+      `${process.cwd()}/../../zammad-package/i18n/wasalx.ar.po`,
+    )
+    expect(catalog).toContain('msgid "Reply with text"\nmsgstr "الرد بنص"')
+  })
+
+  test.each([
+    handoff,
+    { ...handoff, wasalx_group_id: '  ', wasalx_message_id: 'رسالة' },
+    { ...handoff, wasalx_group_id: 'chat-1', wasalx_channel: 'SMS' },
+  ])(
+    'uses the native agent-only text composer for handoff %#',
+    async (attributes) => {
+      const current = ticket(attributes)
+      const request = serve({
+        ...decision,
+        channel: attributes.wasalx_channel,
+        message_id: attributes.wasalx_message_id,
+        group_id:
+          ('wasalx_group_id' in attributes &&
+            attributes.wasalx_group_id.trim()) ||
+          undefined,
+      })
+      const types = computed(() => plugin.addTypes(current))
+      const available = computed(() =>
+        plugin.addActions(current, customerMessage),
+      )
+      expect(types.value).toEqual([])
+      expect(available.value).toEqual([])
+      await flushPromises()
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        '/api/v1/wasalx/tickets/42/reply-eligibility',
+        expect.objectContaining({
+          credentials: 'same-origin',
+          cache: 'no-store',
+        }),
+      )
+      const type = types.value
+      expect(type).toHaveLength(1)
+      expect(type[0]).toMatchObject({
+        apps: ['mobile', 'desktop'],
+        value: 'wasalx group message',
+        label: 'Message',
+        buttonLabel: 'Reply with text',
+        icon: 'message',
+        internal: false,
+        contentType: 'text/plain',
+        editorMeta: {
+          footer: { maxlength: 4096, allowExceedMaxLength: false },
+        },
+      })
+      expect(type[0].view).toEqual({ agent: ['change'] })
+      expect(type[0].fields).toEqual({
+        body: { required: true, validation: 'length:1,4096' },
+      })
+      const quote = createNode({ name: 'inReplyTo', value: 'previous-email' })
+      try {
+        type[0].onSelected(current, {
+          getNodeByName: (name: string) =>
+            name === 'inReplyTo' ? quote : undefined,
+        })
+        expect(quote.value).toBeNull()
+      } finally {
+        quote.destroy()
+      }
+      const actions = available.value
+      expect(actions).toHaveLength(1)
+      expect(actions[0].label).toBe('Reply with text')
+      expect(actions[0].view).toEqual({ agent: ['change'] })
+      const openReplyForm = vi.fn()
+      actions[0].perform(current, customerMessage, { openReplyForm })
+      expect(openReplyForm).toHaveBeenCalledExactlyOnceWith({
+        articleType: 'wasalx group message',
+        internal: false,
+        inReplyTo: null,
+      })
+    },
+  )
+
+  test.each([
+    { wasalx_connection_id: undefined },
+    { wasalx_connection_id: 'bad' },
+    { wasalx_channel: 'EMAIL', wasalx_group_id: 'chat-1' },
+    { wasalx_channel: 'WHATSAPP' },
+    { wasalx_channel: 'web_chat' },
+    { wasalx_channel: 'X'.repeat(65) },
+    { wasalx_channel: undefined, wasalx_group_id: 'chat-1' },
+    { wasalx_conversation_id: undefined, wasalx_group_id: 'chat-1' },
+    { wasalx_conversation_id: ' ' },
+    { wasalx_conversation_id: ' padded' },
+    { wasalx_conversation_id: 'chat\u202e' },
+    { wasalx_conversation_id: 42 },
+    { wasalx_message_id: undefined },
+    { wasalx_message_id: '  ' },
+    { wasalx_message_id: 'x'.repeat(513) },
+    { wasalx_group_id: 'other' },
+    { wasalx_bot_state: 'BOT', wasalx_bot_keep_open: 'true' },
+    { wasalx_bot_conversation: true },
+    { wasalx_bot_state: 'HUMAN' },
+  ])('refuses partial, malformed or mixed handoff %#', (override) => {
+    const request = serve(decision)
+    const current = ticket({ ...handoff, ...override })
+    expect(plugin.addTypes(current)).toEqual([])
+    expect(plugin.addActions(current, customerMessage)).toEqual([])
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    { type: { name: 'email' } },
+    { type: { name: 'note' } },
+    { internal: true },
+    { sender: { name: 'System' } },
+  ])('never derives a reply from another article kind %#', (override) => {
+    expect(
+      plugin.addActions(ticket(handoff), { ...customerMessage, ...override }),
+    ).toEqual([])
+  })
+
+  test('does not infer public or private comment replies from a complete handoff', async () => {
+    const current = ticket({
+      ...handoff,
+      wasalx_channel: 'SOCIAL',
+      wasalx_group_id: 'chat-1',
+      wasalx_message_id: 'comment-1',
+      wasalx_direct_text_reply: true,
+    })
+    const request = serve({
+      ticket_id: 42,
+      connection_id: wasalx_connection_id,
+      channel: 'SOCIAL',
+      conversation_id: 'chat-1',
+      group_id: 'chat-1',
+      message_id: 'comment-1',
+      native_group_id: 4,
+      available: true,
+      keep_open: false,
+    })
+    const article = {
+      ...customerMessage,
+      preferences: { kind: 'PUBLIC_COMMENT', direct_text_reply: true },
+    }
+    expect(plugin.addActions(current, article)).toEqual([])
+    await flushPromises()
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(plugin.addTypes(current)).toEqual([])
+    expect(plugin.addActions(current, article)).toEqual([])
+  })
+
+  test.each([
+    { direct_text_reply: false },
+    { direct_text_reply: 'true' },
+    { direct_text_reply: undefined, available: true },
+    { ticket_id: 43 },
+    { channel: 'OTHER' },
+    { conversation_id: 'other' },
+    { message_id: undefined },
+    { message_id: 'different' },
+    { native_group_id: undefined },
+    { native_group_id: 5 },
+    { native_group_id: '4' },
+    { group_id: 'chat-1' },
+    { connection_id: 'other' },
+  ])(
+    'denies missing, ambiguous or mismatched server evidence %#',
+    async (override) => {
+      const current = ticket(handoff)
+      serve({ ...decision, ...override })
+      expect(plugin.addTypes(current)).toEqual([])
+      await flushPromises()
+      expect(plugin.addTypes(current)).toEqual([])
+      expect(plugin.addActions(current, customerMessage)).toEqual([])
+    },
+  )
+
+  test.each([
+    undefined,
+    'gid://zammad/Ticket/4',
+    'gid://zammad/Group/4x',
+    'gid://zammad/Group/0',
+  ])('rejects invalid native group %# before preflight', (id) => {
+    const request = serve(decision)
+    const current = Object.assign(ticket(handoff), { group: { id } })
+    expect(plugin.addTypes(current)).toEqual([])
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  test.each(['message', 'group'])(
+    'discards approval when the %s changes on a live ticket',
+    async (field) => {
+      const current = ticket(handoff)
+      const request = serve(decision)
+      expect(plugin.addTypes(current)).toEqual([])
+      await flushPromises()
+      const action = plugin.addActions(current, customerMessage)[0]
+      if (field === 'message')
+        Object.assign(
+          current,
+          ticket({ ...handoff, wasalx_message_id: 'source-2' }),
+        )
+      else Object.assign(current, { group: { id: 'gid://zammad/Group/9' } })
+      const openReplyForm = vi.fn()
+      action.perform(current, customerMessage, { openReplyForm })
+      await flushPromises()
+      expect(openReplyForm).not.toHaveBeenCalled()
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(plugin.addTypes(current)).toEqual([])
+    },
+  )
+
+  test('refuses a failed response and makes no request for a read-only agent', async () => {
+    const current = ticket(handoff)
+    const request = serve(decision, 403)
+    expect(
+      plugin.addTypes({
+        ...(current as object),
+        policy: { agentReadAccess: true, update: false },
+      }),
+    ).toEqual([])
+    expect(request).not.toHaveBeenCalled()
+    expect(plugin.addTypes(current)).toEqual([])
+    await flushPromises()
+    expect(plugin.addTypes(current)).toEqual([])
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  test('rechecks expired eligibility before opening a retained action', async () => {
+    const current = ticket(handoff)
+    const request = serve(decision)
+    const types = computed(() => plugin.addTypes(current))
+    expect(types.value).toEqual([])
+    await flushPromises()
+    expect(types.value).toHaveLength(1)
+    const action = plugin.addActions(current, customerMessage)[0]
+    request.mockResolvedValueOnce(Response.json({ direct_text_reply: false }))
+    const openReplyForm = vi.fn()
+    await vi.advanceTimersByTimeAsync(15_000)
+    action.perform(current, customerMessage, { openReplyForm })
+    await flushPromises()
+    expect(types.value).toEqual([])
+    expect(openReplyForm).not.toHaveBeenCalled()
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  test('does not open a stale reply action after the ticket, article or agent changes', async () => {
+    const current = ticket(handoff)
+    serve(decision)
+    expect(plugin.addTypes(current)).toEqual([])
+    await flushPromises()
+    const action = plugin.addActions(current, customerMessage)[0]
+    const openReplyForm = vi.fn()
+    action.perform(ticket(base), customerMessage, { openReplyForm })
+    action.perform(
+      current,
+      { ...customerMessage, internal: true },
+      { openReplyForm },
+    )
+    session.userId = 'agent-2'
+    action.perform(current, customerMessage, { openReplyForm })
+    expect(openReplyForm).not.toHaveBeenCalled()
+  })
+
+  test('rejects conflicting copies of a handoff field', () => {
+    const current = {
+      objectAttributeValues: [
+        { attribute: { name: 'wasalx_channel' }, value: 'EMAIL' },
+        ...Object.entries(handoff).map(([name, value]) => ({
+          attribute: { name },
+          value,
+        })),
+      ],
+    }
+    expect(plugin.addTypes(current)).toEqual([])
+    expect(plugin.addActions(current, customerMessage)).toEqual([])
+  })
+
+  test('preserves WhatsApp when both destinations match and the bot permits a reply', () => {
+    const current = ticket({
+      ...handoff,
+      ...base,
+      wasalx_channel: 'WHATSAPP',
+      wasalx_message_id: undefined,
+      wasalx_bot_state: 'BOT',
+      wasalx_bot_keep_open: 'true',
+    })
+    expect(plugin.addTypes(current)[0].label).toBe('WhatsApp')
+    expect(plugin.addActions(current, customerMessage)[0].label).toBe(
+      'Reply on WhatsApp',
+    )
+    const partial = ticket({ ...base, wasalx_message_id: 'message-only' })
+    expect(plugin.addTypes(partial)).toEqual([])
+    expect(plugin.addActions(partial, customerMessage)).toEqual([])
+  })
+})
 
 describe('WasalX ticket composer ownership', () => {
   test('keeps the group composer unchanged', () => {
